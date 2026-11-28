@@ -368,7 +368,7 @@ skillvolution setup [--project DIR] [--client LIST] [--bin PATH] [--db PATH]
 ```
 
 Configures AI clients to use the vault, or removes that configuration. See
-[README](../README.md#setup) for the walkthrough and
+[guide.md](guide.md#setup) for the walkthrough and
 [configuration.md](configuration.md) for every file written.
 
 - Without `--project`: global, per-user setup. Without `--client` it detects installed
@@ -386,7 +386,7 @@ Configures AI clients to use the vault, or removes that configuration. See
   package-manager symlink stays stable across upgrades.
 - `--db PATH`: database path recorded in the written configs.
 - `--remove`: undo the configuration, keeping every entry setup doesn't own (see
-  [README](../README.md#uninstall) for what is kept). With `--client`, only those
+  [guide.md](guide.md#uninstall) for what is kept). With `--client`, only those
   clients are touched; without it, every client that has something to remove.
 - `--dry-run`: print a unified diff of every file setup would write (or, with
   `--remove`, remove) plus the `claude mcp …` command a global Claude Code install
@@ -757,6 +757,18 @@ line on stdout. `initialize` negotiates the protocol version (`2025-06-18`,
 `2025-03-26`, `2024-11-05` supported; an unrecognized version falls back to the newest)
 and returns `capabilities.tools` plus `instructions` for the agent. `ping` returns `{}`,
 `tools/list` returns the nine tools below, `tools/call` dispatches by `name`.
+
+| MCP tool | What it does |
+|---|---|
+| `search_skills` | Ranked full-text search; returns metadata only, never bodies |
+| `get_skill` | Loads a skill's body plus a `next` reminder to report the outcome; the load is recorded |
+| `report_skill_outcome` | Records `helped`, `failed` (naming the wrong step), or `not_applicable` for the loaded version |
+| `publish_skill` | Publishes a new skill or version after a `keep global` / `keep project` verdict |
+| `usage_report` | Read-only summary of local usage telemetry (searches without results, loads without report, usage by client/agent/model, errors) |
+| `search_agents` | Lists the vault's subagents visible from the project with tier, where each is installed and whether it is outdated; never the prompt |
+| `install_agent` | Writes an agent's subagent file for the calling client (as `agents add`), kept out of git via `.git/info/exclude`; says how to delegate and whether a restart is needed |
+| `list_models` | The enabled models of a tier for the calling client, and how to pass each per delegation call (or that the client can't) |
+| `publish_agent` | Publishes a new agent or version (`AGENT.md` fields) after a `keep global` / `keep project` verdict from an evaluator following `agent-evaluation`; never returns the prompt |
 
 Protocol errors are JSON-RPC errors on the same `id`:
 

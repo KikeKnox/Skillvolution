@@ -918,7 +918,7 @@ fn publish(
 ) -> Result<()> {
     validate_project(&project)?;
     let skill_template = format!(
-        "A SKILL.md looks like this:\n\n{SKILL_TEMPLATE}\n\nSee 'Publishing a skill manually' in README.md."
+        "A SKILL.md looks like this:\n\n{SKILL_TEMPLATE}\n\nSee 'Publishing a skill manually' in docs/guide.md."
     );
     let agent_template = format!("An AGENT.md looks like this:\n\n{AGENT_TEMPLATE}");
     let template_for = |file: &std::path::Path| {

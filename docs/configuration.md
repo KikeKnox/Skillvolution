@@ -90,7 +90,7 @@ Notes:
 
 The database and its parent directory are created on first open; the schema migrates
 automatically. A database written by a newer version refuses to open. See
-[README](../README.md#where-the-vault-lives) for `relocate` and the network-filesystem
+[guide.md](guide.md#where-the-vault-lives) for `relocate` and the network-filesystem
 warning.
 
 ## Project key
