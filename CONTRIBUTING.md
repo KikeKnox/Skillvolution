@@ -5,7 +5,7 @@
 - **Rust 1.88+** (`rust-version` in `Cargo.toml`; edition 2024). CI checks
   the MSRV with `cargo check --locked --all-targets` on 1.88 and builds on
   stable.
-- **Node.js 20+** (optional) — `node --check` on the rendered OpenCode
+- **Node.js 26+** (optional) — `node --check` on the rendered OpenCode
   plugin (`assets/opencode/skillvolution.js`).
 - **shellcheck** (optional) — for `install.sh`.
 
