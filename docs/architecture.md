@@ -12,10 +12,11 @@ client hooks.
 | Module | Role |
 |---|---|
 | `skill_file.rs` | SKILL.md / AGENT.md frontmatter parser and YAML scalar quoting |
-| `agents.rs` | Built-in workers, per-client rendering, marker/hash ownership, the shared `install` behind `agents add` and `install_agent`, `agents add/remove/sync/import` |
+| `agents/` | Built-in workers and per-client agent files, split by seam: `mod.rs` (`Target`, built-ins), `models.rs` (tier to model mapping), `resolve.rs` (`Agent`, `resolve`), `render.rs` (rendering, hash), `marker.rs` (marker, file state), `plan.rs` (what to write, placement), `install.rs` (the shared `install` behind `agents add` and `install_agent`, `remove`), `sync.rs` (`sync`, session refresh), `import.rs` |
 | `agent_session.rs` | What session start does about agents: refresh stale managed files, retire project copies of promoted agents, promote heavily used agents once a day, and the catalog's agents block |
 | `clients/` | The client registry: one `ClientSpec` per client (`clients/<client>.rs`: detection, setup, hooks, agent generation) and `version.rs` (per-version `Caps`, `<cli> --version` detection). Code that works on every client iterates `ClientKind::ALL` and reads the spec |
-| `main.rs` | Arg parsing, command dispatch, `hook` subcommands, project detection |
+| `main.rs` | `Cli` and `main()`: the top-level command dispatch |
+| `cli/` | Binary-private: `args.rs` (clap types), `agents.rs` (`agents` subcommands), `publish.rs` (`publish`, `get`, `list` output), `hook.rs` (`hook` subcommands), `common.rs` (db, project detection, stdin and JSON helpers) |
 | `lib.rs` | Re-exports the modules so integration tests and the binary share them |
 
 ### MCP
