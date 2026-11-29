@@ -7,6 +7,10 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+## [v0.7.2]
+
+_2026-11-29_
+
 ### Added
 
 - `scripts/release.sh X.Y.Z`: one command for a release. It checks for a clean, up-to-date
