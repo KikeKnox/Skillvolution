@@ -84,7 +84,7 @@ client hooks.
 
 ## Data model
 
-From `src/vault/schema.sql` (current schema v9):
+From `src/vault/schema.sql` (current schema v10):
 
 | Table / view | Purpose |
 |---|---|
@@ -100,12 +100,14 @@ From `src/vault/schema.sql` (current schema v9):
 | `client_models` | Ranked models per `(client, tier)`: `provider` (empty = unknown), `model`, `effort`, `priority` (lower first), `enabled`; replaces `agent_models`; local, not exported |
 | `client_versions` | `client` -> `version`, `detected_at`: what `<cli> --version` reported at the last setup; local, not exported |
 | `events` | Local usage telemetry: `at`, `client`, `client_version`, `project`, `session`, `kind`, `subject`, `version`, `data` (JSON). Rows older than 180 days are pruned, at most once a day; never exported or sent anywhere (see [Telemetry](#telemetry)) |
+| `event_counts` | Permanent daily totals of `events`: `day`, `kind`, `client`, `project`, `subject`, `version`, `detail`, `n`. `detail` is a short label from the event's data (search: `empty`; delegation: the model; outcome: the result; errors: `tool-or-hook:class`); each search adds a `search_result` row per returned id and each suggestion a `suggested` row per skill. Counts and ids only; never pruned or exported |
+| `event_totals` | Permanent all-time totals, the same rows without `day`, `client` and `project`: `kind`, `subject`, `version`, `detail`, `n`, and the exact `first_at`/`last_at`. Both tables are kept by the `events_count` trigger in the same transaction as each event |
 | `vault_meta` | Small key/value store: the daily prune and promotion run markers, promotion threshold overrides, the promoted agents |
 | `current_skills` | View (exposes `kind` and `meta`): each skill's latest published revision plus its helped/failed/not_applicable counts, and `prior_helped`/`prior_failed` from the immediately preceding published version (0 if none) |
 
 ## Schema versioning and migrations
 
-- Current version: **v9**. Ordered `MIGRATIONS` chain in `src/vault/mod.rs`:
+- Current version: **v10**. Ordered `MIGRATIONS` chain in `src/vault/mod.rs`:
   - v1 → v2: add `devin_hook_state`.
   - v2 → v3: FTS rows addressed by `rowid`; one outcome per skill/version/project/UTC day; legacy drafts retired; hook-state timestamp columns and pruning support.
   - v3 → v4: `loads` table; `current_skills` recreated with `prior_helped`/`prior_failed`.
@@ -114,11 +116,12 @@ From `src/vault/schema.sql` (current schema v9):
   - v6 → v7: `client_versions`.
   - v7 → v8: `events` and `vault_meta`.
   - v8 → v9: `client_models` replaces `agent_models`; existing rows become priority-0 rows (Claude Code rows with provider `anthropic`, OpenCode rows with the model's `provider/` prefix, or unknown).
+  - v9 → v10: `event_counts` and `event_totals`, backfilled from the events still kept, and the `events_count` trigger that maintains them.
 - Migrations run in one IMMEDIATE transaction with foreign keys switched off around it (a table rebuild needs that); the `PRAGMA foreign_key_check` violation count is taken before the steps run and must not be higher afterwards (violations already in the vault are left as they are).
 - `PRAGMA application_id` is `SKV1`; a non-empty database with a different `application_id` is refused as foreign.
-- A database with a newer schema version is refused, so once a vault has migrated to v9 an older binary can no longer open it; run `skillvolution backup PATH` before the first use of a new binary.
+- A database with a newer schema version is refused, so once a vault has migrated to v10 an older binary can no longer open it; run `skillvolution backup PATH` before the first use of a new binary.
 - When the schema is already current the vault opens without taking a write lock, so concurrent read-only opens don't serialize.
-- `hook_state`/`devin_hook_state` rows older than 30 days are pruned; `events` rows older than 180 days are pruned at most once a day (`vault_meta`).
+- `hook_state`/`devin_hook_state` rows older than 30 days are pruned; `events` rows older than 180 days are pruned at most once a day (`vault_meta`); `event_counts` and `event_totals` are never pruned.
 
 ## Search ranking
 
@@ -403,7 +406,9 @@ one, a subject (a skill or agent id) and a small JSON `data`. Never stored: prom
 transcripts, file contents or absolute paths; queries are truncated and run through the credential
 detector. OpenCode's delegations and fired reminders come from its plugin, through
 `hook delegation` and `hook reminder`. Recording never fails the operation that triggered it. The table is never exported and
-nothing is sent anywhere. Access: `skillvolution telemetry summary|events` and the read-only MCP
+nothing is sent anywhere. Every insert also adds to its row in `event_counts` (per day) and
+`event_totals` (all time; see [Schema](#schema)), which are never pruned: lifetime figures do not depend on the 180-day event
+retention. Access: `skillvolution telemetry summary|events|history` and the read-only MCP
 tool `usage_report`, which the `evolution` skill tells agents to use for questions about vault use.
 
 ## Client versions

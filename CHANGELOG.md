@@ -7,11 +7,24 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+### Added
+
+- Lifetime telemetry: permanent totals of every event, per day (`event_counts`) and over all
+  time with the first and last time (`event_totals`), schema v10. A trigger keeps both in the
+  same transaction as each event and they are never pruned, so usage since a skill or agent was
+  created survives the 180-day event retention. The migration backfills them from the events
+  still kept. Counts and ids only, never exported.
+- `skillvolution telemetry history [ID] [--json]`: lifetime totals over every project, or one
+  skill or agent's creation and version dates, uses (also per version), projects, recorded events, uses by client
+  and outcomes. The MCP `usage_report` tool takes `history` and `id` for the same.
+
 ### Changed
 
 - Agent promotion has no time window any more: `--window` is gone from `agents promotion`, and
   the share, project and delegation thresholds are evaluated over every event the vault keeps
   (180 days). A `promotion_window_days` value stored by an older binary is ignored.
+- Schema v10: run `skillvolution backup PATH` before the first use; older binaries cannot open
+  a migrated vault.
 
 ## [v0.7.2]
 

@@ -1,10 +1,11 @@
 //! Read access to the local usage telemetry: the aggregate `UsageReport` behind
-//! `telemetry summary` and the MCP `usage_report` tool, and the raw `events` listing.
+//! `telemetry summary` and the MCP `usage_report` tool, the raw `events` listing, and the
+//! lifetime totals from `event_totals` and `event_counts` behind `telemetry history`.
 //! Read-only: nothing here writes to the vault.
 
 use super::{Vault, outcomes::UNREPORTED_LOAD};
 use anyhow::{Result, bail};
-use rusqlite::{Connection, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write;
@@ -314,6 +315,15 @@ impl UsageReport {
     }
 }
 
+/// `1 project`, `3 projects`.
+fn projects(n: i64) -> String {
+    if n == 1 {
+        "1 project".to_owned()
+    } else {
+        format!("{n} projects")
+    }
+}
+
 fn section(out: &mut String, title: &str, rows: &[Count]) {
     if rows.is_empty() {
         return;
@@ -341,5 +351,314 @@ impl EventRecord {
             let _ = write!(line, " {}", self.data);
         }
         line
+    }
+}
+
+/// Kinds derived from search and suggest events (one row per returned or suggested id);
+/// they are not events of their own and never count as such.
+const DERIVED_KINDS: &str = "('search_result', 'suggested')";
+/// Kinds that are a use of a skill (`load`) or an agent (`delegation`).
+const USE_KINDS: &str = "('load', 'delegation')";
+
+/// Lifetime totals over every project. Totals come from `event_totals` and the client and
+/// project breakdowns from the daily `event_counts`; both are permanent and outlive the
+/// 180-day event retention. Its JSON form is the documented output of
+/// `telemetry history --json` and of `usage_report` with `history`.
+#[derive(Debug, Serialize)]
+pub struct History {
+    /// First and last recorded event (`YYYY-MM-DDTHH:MM:SSZ`), if any.
+    pub first_at: Option<String>,
+    pub last_at: Option<String>,
+    pub events: i64,
+    /// Distinct projects with any event.
+    pub projects: i64,
+    pub events_by_kind: Vec<Count>,
+    pub sessions_by_client: Vec<Count>,
+    pub searches: i64,
+    pub searches_empty: i64,
+    pub loads_by_skill: Vec<Count>,
+    pub delegations_by_agent: Vec<Count>,
+    pub delegations_by_model: Vec<Count>,
+    /// `mcp_error`/`hook_error` as `kind tool-or-hook:class`.
+    pub errors: Vec<Count>,
+}
+
+/// One version of a skill or agent: when it was published and how often it was used.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct VersionDate {
+    pub version: i64,
+    pub created_at: String,
+    /// `published` or `superseded`.
+    pub status: String,
+    /// Loads (skill) or delegations (agent) of this version.
+    pub uses: i64,
+}
+
+/// Outcome reports, from the permanent `outcomes` table (at most one per version,
+/// project and day, the same rows the ranking uses).
+#[derive(Debug, Serialize, PartialEq, Default)]
+pub struct OutcomeTotals {
+    pub helped: i64,
+    pub failed: i64,
+    pub not_applicable: i64,
+}
+
+/// The lifetime history of one skill or agent. Its JSON form is the documented output of
+/// `telemetry history ID --json` and of `usage_report` with `id`.
+#[derive(Debug, Serialize)]
+pub struct SubjectHistory {
+    pub id: String,
+    /// `skill` or `agent`; null when the id is no longer in the vault.
+    pub kind: Option<String>,
+    /// When its first version was published.
+    pub created_at: Option<String>,
+    pub versions: Vec<VersionDate>,
+    /// First and last time it was loaded (skill) or delegated to (agent).
+    pub first_used: Option<String>,
+    pub last_used: Option<String>,
+    /// Loads or delegations, over every version.
+    pub uses: i64,
+    /// Distinct projects that loaded it or delegated to it.
+    pub projects: i64,
+    /// Every recorded kind about it: load, delegation, suggested, search_result,
+    /// outcome, publish, agent_install, ...
+    pub counts: Vec<Count>,
+    pub uses_by_client: Vec<Count>,
+    pub outcomes: OutcomeTotals,
+}
+
+impl Vault {
+    /// Lifetime totals over every project (see `History`).
+    pub fn usage_history(&self) -> Result<History> {
+        let conn = &self.conn;
+        let real = format!("kind NOT IN {DERIVED_KINDS}");
+        let (first_at, last_at, events) = conn.query_row(
+            &format!(
+                "SELECT MIN(first_at), MAX(last_at), COALESCE(SUM(n), 0)
+                 FROM event_totals WHERE {real}"
+            ),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let projects = conn.query_row(
+            "SELECT COUNT(DISTINCT project) FROM event_counts WHERE project <> ''",
+            [],
+            |row| row.get(0),
+        )?;
+        let (searches, searches_empty) = conn.query_row(
+            "SELECT COALESCE(SUM(n), 0), COALESCE(SUM(CASE WHEN detail = 'empty' THEN n END), 0)
+             FROM event_totals WHERE kind = 'search'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let top = |table: &str, name: &str, filter: &str| -> Result<Vec<Count>> {
+            counts(
+                conn,
+                &format!(
+                    "SELECT {name}, SUM(n) AS total FROM {table} WHERE {filter}
+                     GROUP BY 1 ORDER BY total DESC, 1 LIMIT ?1"
+                ),
+                &[&TOP],
+            )
+        };
+        let or_unknown = |column: &str| format!("COALESCE(NULLIF({column}, ''), '{UNKNOWN}')");
+        let totals = "event_totals";
+        Ok(History {
+            first_at,
+            last_at,
+            events,
+            projects,
+            events_by_kind: top(totals, "kind", &real)?,
+            sessions_by_client: top(
+                "event_counts",
+                &or_unknown("client"),
+                "kind = 'session_start'",
+            )?,
+            searches,
+            searches_empty,
+            loads_by_skill: top(totals, "subject", "kind = 'load' AND subject <> ''")?,
+            delegations_by_agent: top(totals, "subject", "kind = 'delegation' AND subject <> ''")?,
+            delegations_by_model: top(totals, &or_unknown("detail"), "kind = 'delegation'")?,
+            errors: top(
+                totals,
+                "kind || ' ' || detail",
+                "kind IN ('mcp_error', 'hook_error')",
+            )?,
+        })
+    }
+
+    /// The lifetime history of skill or agent `id` (see `SubjectHistory`).
+    pub fn subject_history(&self, id: &str) -> Result<SubjectHistory> {
+        super::validate_id(id)?;
+        let conn = &self.conn;
+        let kind: Option<String> = conn
+            .query_row("SELECT kind FROM skills WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let versions = conn
+            .prepare(&format!(
+                "SELECT r.version, r.created_at, r.status,
+                     (SELECT COALESCE(SUM(t.n), 0) FROM event_totals t
+                      WHERE t.subject = r.id AND t.version = r.version AND t.kind IN {USE_KINDS})
+                 FROM revisions r WHERE r.id = ?1 ORDER BY r.version"
+            ))?
+            .query_map([id], |row| {
+                Ok(VersionDate {
+                    version: row.get(0)?,
+                    created_at: row.get(1)?,
+                    status: row.get(2)?,
+                    uses: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (first_used, last_used, uses) = conn.query_row(
+            &format!(
+                "SELECT MIN(first_at), MAX(last_at), COALESCE(SUM(n), 0)
+                 FROM event_totals WHERE subject = ?1 AND kind IN {USE_KINDS}"
+            ),
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let projects = conn.query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT project) FROM event_counts
+                 WHERE subject = ?1 AND kind IN {USE_KINDS} AND project <> ''"
+            ),
+            [id],
+            |row| row.get(0),
+        )?;
+        let counts_by = |table: &str, name: &str, filter: &str| -> Result<Vec<Count>> {
+            counts(
+                conn,
+                &format!(
+                    "SELECT {name}, SUM(n) AS total FROM {table}
+                     WHERE subject = ?1 AND {filter} GROUP BY 1 ORDER BY total DESC, 1"
+                ),
+                &[&id],
+            )
+        };
+        let counts = counts_by("event_totals", "kind", "true")?;
+        if kind.is_none() && counts.is_empty() {
+            bail!("no skill, agent or recorded usage with id {id:?}");
+        }
+        let uses_by_client = counts_by(
+            "event_counts",
+            &format!("COALESCE(NULLIF(client, ''), '{UNKNOWN}')"),
+            &format!("kind IN {USE_KINDS}"),
+        )?;
+        let mut outcomes = OutcomeTotals::default();
+        let mut statement =
+            conn.prepare("SELECT result, COUNT(*) FROM outcomes WHERE id = ?1 GROUP BY result")?;
+        let rows = statement.query_map([id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (result, count) = row?;
+            match result.as_str() {
+                "helped" => outcomes.helped = count,
+                "failed" => outcomes.failed = count,
+                _ => outcomes.not_applicable += count,
+            }
+        }
+        Ok(SubjectHistory {
+            id: id.to_owned(),
+            kind,
+            created_at: versions.first().map(|v| v.created_at.clone()),
+            versions,
+            first_used,
+            last_used,
+            uses,
+            projects,
+            counts,
+            uses_by_client,
+            outcomes,
+        })
+    }
+}
+
+impl History {
+    /// The readable form: totals, then one short section per list, empty ones omitted.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        match (&self.first_at, &self.last_at) {
+            (Some(first), Some(last)) => {
+                let _ = writeln!(
+                    out,
+                    "Lifetime usage, {first} to {last}: {} events in {}",
+                    self.events,
+                    projects(self.projects)
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "No usage recorded yet.");
+                return out;
+            }
+        }
+        let _ = writeln!(
+            out,
+            "\nSearches: {}, without results: {}",
+            self.searches, self.searches_empty
+        );
+        section(&mut out, "Events by kind", &self.events_by_kind);
+        section(&mut out, "Sessions by client", &self.sessions_by_client);
+        section(&mut out, "Most loaded skills", &self.loads_by_skill);
+        section(&mut out, "Delegations by agent", &self.delegations_by_agent);
+        section(&mut out, "Delegations by model", &self.delegations_by_model);
+        section(&mut out, "Errors", &self.errors);
+        out
+    }
+}
+
+impl SubjectHistory {
+    /// The readable form: what it is and when it was created, its use, then the lists.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let what = self.kind.as_deref().unwrap_or("no longer in the vault");
+        let _ = writeln!(out, "{} ({what})", self.id);
+        if let Some(created) = &self.created_at {
+            let _ = writeln!(out, "Created: {created}");
+        }
+        if !self.versions.is_empty() {
+            let _ = writeln!(out, "\nVersions:");
+            for v in &self.versions {
+                let _ = writeln!(
+                    out,
+                    "  v{}: {} ({}), {} use{}",
+                    v.version,
+                    v.created_at,
+                    v.status,
+                    v.uses,
+                    if v.uses == 1 { "" } else { "s" }
+                );
+            }
+        }
+        let uses = if self.kind.as_deref() == Some("agent") {
+            "Delegations"
+        } else {
+            "Uses"
+        };
+        match (&self.first_used, &self.last_used) {
+            (Some(first), Some(last)) => {
+                let _ = writeln!(
+                    out,
+                    "\n{uses}: {} in {}, {first} to {last}",
+                    self.uses,
+                    projects(self.projects)
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "\n{uses}: none recorded");
+            }
+        }
+        let o = &self.outcomes;
+        let _ = writeln!(
+            out,
+            "Outcomes: helped {}, failed {}, not applicable {}",
+            o.helped, o.failed, o.not_applicable
+        );
+        section(&mut out, "Recorded events", &self.counts);
+        section(&mut out, "Uses by client", &self.uses_by_client);
+        out
     }
 }

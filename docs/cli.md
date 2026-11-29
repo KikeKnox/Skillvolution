@@ -193,6 +193,7 @@ Errors: `unknown skill: ID` (exit 1).
 ```
 skillvolution telemetry summary [--since DATE|Nd] [--json]
 skillvolution telemetry events [--kind K] [--since DATE|Nd] [--limit N] [--json]
+skillvolution telemetry history [ID] [--json]
 ```
 
 Reads the local usage events (nothing is sent anywhere). `--since` takes `YYYY-MM-DD` or a
@@ -205,6 +206,19 @@ errors by tool or hook and class. `summary --json` is one object: `since`, `even
 `loaded_without_report[{id,version,unreported,loaded}]`, `usage{sessions_by_client,
 loads_by_client, delegations_by_agent, delegations_by_model, delegations_by_client}`
 (each `[{name,count}]`), `errors[{kind,source,class,count}]`; lists keep their top 10.
+
+Events are kept 180 days; `history` reads the permanent totals instead (`event_totals`, and the
+daily `event_counts` for the client and project breakdowns), so it covers the vault's whole
+life. Without `ID` it covers all projects; `--json` is
+`first_at`, `last_at`, `events`, `projects`, `events_by_kind`, `sessions_by_client`,
+`searches`, `searches_empty`, `loads_by_skill`, `delegations_by_agent`, `delegations_by_model`
+and `errors` (`kind tool-or-hook:class`), lists `[{name,count}]` with their top 10. With a skill
+or agent `ID`: `id`, `kind` (`skill`, `agent`, or null when it is no longer in the vault),
+`created_at`, `versions[{version,created_at,status,uses}]`, `first_used`/`last_used` (when it was
+loaded or delegated to), `uses`, `projects`, `counts` (every recorded kind about it: `load`,
+`delegation`, `suggested`, `search_result`, `outcome`, `publish`, `agent_install`, ...),
+`uses_by_client` and `outcomes{helped,failed,not_applicable}` (from the outcome reports). An id
+with neither a vault entry nor recorded usage is an error.
 
 ## hook
 
@@ -851,8 +865,11 @@ per revision, project, and UTC day; a repeat that day replaces it.
 | Param | Type | Constraint |
 |---|---|---|
 | `since` | string | `YYYY-MM-DD` or days like `7d`; default `30d` |
+| `history` | boolean | lifetime totals instead of the window; default `false` |
+| `id` | string | a skill or agent id: its lifetime history (wins over `history`) |
 
-Read-only; returns the same object as `telemetry summary --json`, over all projects.
+Read-only; returns the same object as `telemetry summary --json` over all projects, or with
+`history` / `id` the same object as `telemetry history [ID] --json`.
 
 ### search_agents
 

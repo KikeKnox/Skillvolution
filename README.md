@@ -152,7 +152,7 @@ Every command accepts `--db PATH`. `-h` prints the full flags for any command, a
 | | `deprecate ID` / `undeprecate ID` | Hide a skill from search without deleting its history, or bring it back |
 | | `purge ID [--version N] [--force]` | Permanently delete a skill or one revision, with its outcomes and loads; refuses skills agents list unless `--force` |
 | | `agents models\|promotion\|add\|remove\|sync\|import …` | Generate subagent files from the vault, rank their models ([Subagents](docs/guide.md#subagents)) |
-| | `telemetry summary\|events [--since D] [--json]` | Read the local usage telemetry ([Local telemetry](docs/guide.md#local-telemetry)) |
+| | `telemetry summary\|events\|history` | Read the local usage telemetry ([Local telemetry](docs/guide.md#local-telemetry)) |
 | **Maintain** | `update [--check] [--version X.Y.Z] [--no-setup]` | Back up the vault, install the latest release, refresh the configured clients ([Upgrading](docs/guide.md#upgrading)) |
 | | `backup PATH` | Consistent copy of the live database (`VACUUM INTO`; PATH must not exist) |
 | | `export [-o FILE]` / `import FILE` | Whole vault as JSON / merge an export back (atomic; a conflict aborts) |

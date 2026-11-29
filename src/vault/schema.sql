@@ -142,7 +142,8 @@ CREATE TABLE client_versions (
 -- Local usage telemetry: what was searched, suggested, loaded, delegated to, and where
 -- hooks or the MCP server failed. Never prompt text, file contents, or absolute paths;
 -- nothing leaves the machine. Machine-local: not exported or imported. Rows older than
--- 180 days are deleted when the vault is opened.
+-- 180 days are deleted when the vault is opened; `event_counts` and `event_totals` keep
+-- their totals.
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
     at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
@@ -158,6 +159,102 @@ CREATE TABLE events (
 
 CREATE INDEX events_at ON events(at);
 CREATE INDEX events_kind_at ON events(kind, at);
+
+-- Permanent usage totals, kept by the `events_count` trigger in the same transaction as
+-- each event and never pruned, so lifetime usage survives the 180-day event retention.
+-- `event_counts` holds one row per UTC day, kind, client, project, subject and version;
+-- `event_totals` one row per kind, subject and version over all time, with the exact
+-- first and last time. Both carry `detail`: a short label from the event's data (search:
+-- 'empty' when nothing was found; delegation: the model; outcome: the result;
+-- mcp_error/hook_error: 'tool-or-hook:class'). Each search also adds a `search_result` row
+-- per returned id and each suggestion a `suggested` row per suggested skill. Counts and
+-- ids only: never query text or other free text. Absent fields are '' (version 0).
+-- Machine-local: not exported or imported.
+CREATE TABLE event_counts (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    client TEXT NOT NULL DEFAULT '',
+    project TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    n INTEGER NOT NULL CHECK(n > 0),
+    PRIMARY KEY (day, kind, client, project, subject, version, detail)
+) WITHOUT ROWID;
+CREATE INDEX event_counts_subject ON event_counts(subject, kind);
+CREATE TABLE event_totals (
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    n INTEGER NOT NULL CHECK(n > 0),
+    first_at TEXT NOT NULL,
+    last_at TEXT NOT NULL,
+    PRIMARY KEY (kind, subject, version, detail)
+) WITHOUT ROWID;
+CREATE INDEX event_totals_subject ON event_totals(subject, kind);
+
+CREATE TRIGGER events_count AFTER INSERT ON events
+BEGIN
+    INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+    SELECT substr(NEW.at, 1, 10), NEW.kind, COALESCE(NEW.client, ''), COALESCE(NEW.project, ''),
+        COALESCE(NEW.subject, ''), COALESCE(NEW.version, 0),
+        substr(CASE NEW.kind
+            WHEN 'search' THEN CASE WHEN json_extract(NEW.data, '$.total') = 0 THEN 'empty' ELSE '' END
+            WHEN 'delegation' THEN COALESCE(json_extract(NEW.data, '$.model'), '')
+            WHEN 'outcome' THEN COALESCE(json_extract(NEW.data, '$.result'), '')
+            WHEN 'mcp_error' THEN COALESCE(json_extract(NEW.data, '$.tool'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+            WHEN 'hook_error' THEN COALESCE(json_extract(NEW.data, '$.hook'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+            ELSE '' END, 1, 64), 1
+    WHERE true
+    ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
+    INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+    SELECT NEW.kind, COALESCE(NEW.subject, ''), COALESCE(NEW.version, 0),
+        substr(CASE NEW.kind
+            WHEN 'search' THEN CASE WHEN json_extract(NEW.data, '$.total') = 0 THEN 'empty' ELSE '' END
+            WHEN 'delegation' THEN COALESCE(json_extract(NEW.data, '$.model'), '')
+            WHEN 'outcome' THEN COALESCE(json_extract(NEW.data, '$.result'), '')
+            WHEN 'mcp_error' THEN COALESCE(json_extract(NEW.data, '$.tool'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+            WHEN 'hook_error' THEN COALESCE(json_extract(NEW.data, '$.hook'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+            ELSE '' END, 1, 64), 1, NEW.at, NEW.at
+    WHERE true
+    ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
+        n = n + excluded.n,
+        first_at = min(first_at, excluded.first_at),
+        last_at = max(last_at, excluded.last_at);
+    INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+    SELECT substr(NEW.at, 1, 10), 'search_result', COALESCE(NEW.client, ''), COALESCE(NEW.project, ''),
+        j.value, 0,
+        '', 1
+    FROM json_each(NEW.data, '$.ids') j
+    WHERE NEW.kind = 'search' AND j.type = 'text'
+    ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
+    INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+    SELECT 'search_result', j.value, 0,
+        '', 1, NEW.at, NEW.at
+    FROM json_each(NEW.data, '$.ids') j
+    WHERE NEW.kind = 'search' AND j.type = 'text'
+    ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
+        n = n + excluded.n,
+        first_at = min(first_at, excluded.first_at),
+        last_at = max(last_at, excluded.last_at);
+    INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+    SELECT substr(NEW.at, 1, 10), 'suggested', COALESCE(NEW.client, ''), COALESCE(NEW.project, ''),
+        json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
+        '', 1
+    FROM json_each(NEW.data, '$.suggested') j
+    WHERE NEW.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL
+    ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
+    INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+    SELECT 'suggested', json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
+        '', 1, NEW.at, NEW.at
+    FROM json_each(NEW.data, '$.suggested') j
+    WHERE NEW.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL
+    ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
+        n = n + excluded.n,
+        first_at = min(first_at, excluded.first_at),
+        last_at = max(last_at, excluded.last_at);
+END;
 
 -- Machine-local housekeeping state (e.g. the day events were last pruned). Not exported
 -- or imported.

@@ -21,6 +21,23 @@ pub(crate) enum TelemetryCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Lifetime usage, from permanent totals that outlive the 180-day event retention:
+    /// over every project, or for one skill or agent with ID (its creation and version
+    /// dates, uses per version, projects, recorded events by kind, uses by client, outcomes).
+    ///
+    /// --json prints, without ID: {first_at, last_at, events, projects, events_by_kind,
+    /// sessions_by_client, searches, searches_empty, loads_by_skill, delegations_by_agent,
+    /// delegations_by_model, errors} (lists are [{name, count}], top 10). With ID: {id,
+    /// kind, created_at, versions [{version, created_at, status, uses}], first_used,
+    /// last_used, uses, projects, counts, uses_by_client, outcomes {helped, failed,
+    /// not_applicable}}.
+    History {
+        /// A skill or agent id.
+        id: Option<String>,
+        /// Print the history as JSON instead of the readable form.
+        #[arg(long)]
+        json: bool,
+    },
     /// List recorded events, newest first.
     ///
     /// --json prints an array of {at, kind, client, client_version, project, session,

@@ -95,11 +95,13 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "usage_report",
-            "description": "Read-only summary of local Skillvolution usage telemetry over all projects (not just this one), for when the user asks how Skillvolution is performing or after repeated failures. Returns `since`, `events`, `searches`/`searches_empty`, `searches_without_results` (top queries that found nothing), `loaded_without_report` (skills loaded with get_skill and never reported, per id and version), `usage` (sessions, loads and delegations by client, delegations by agent and model) and `errors` (mcp_error/hook_error by tool or hook and class). Counts only: never prompt text. `since` is YYYY-MM-DD or a number of days like 30d (default 30d).",
+            "description": "Read-only summary of local Skillvolution usage telemetry over all projects (not just this one), for when the user asks how Skillvolution is performing or after repeated failures. Returns `since`, `events`, `searches`/`searches_empty`, `searches_without_results` (top queries that found nothing), `loaded_without_report` (skills loaded with get_skill and never reported, per id and version), `usage` (sessions, loads and delegations by client, delegations by agent and model) and `errors` (mcp_error/hook_error by tool or hook and class). Counts only: never prompt text. `since` is YYYY-MM-DD or a number of days like 30d (default 30d); detailed events are kept 180 days. With `history: true` it returns lifetime totals instead, from permanent totals (`first_at`, `last_at`, `events`, `projects`, `events_by_kind`, `sessions_by_client`, `searches`/`searches_empty`, `loads_by_skill`, `delegations_by_agent`, `delegations_by_model`, `errors`); with `id` (a skill or agent id) that entry's lifetime history (`kind`, `created_at`, `versions` with uses per version, `first_used`, `last_used`, `uses`, `projects`, `counts` by event kind, `uses_by_client`, `outcomes`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "since": {"type": "string", "maxLength": 16, "default": "30d", "description": "Window start: YYYY-MM-DD or a number of days such as 7d"}
+                    "since": {"type": "string", "maxLength": 16, "default": "30d", "description": "Window start: YYYY-MM-DD or a number of days such as 7d"},
+                    "history": {"type": "boolean", "default": false, "description": "Lifetime totals over every project instead of the window"},
+                    "id": {"type": "string", "maxLength": 64, "pattern": ID_PATTERN, "description": "A skill or agent id: its lifetime history instead of the window"}
                 },
                 "additionalProperties": false
             },
@@ -208,6 +210,9 @@ struct ModelsArgs {
 #[serde(deny_unknown_fields)]
 struct UsageArgs {
     since: Option<String>,
+    #[serde(default)]
+    history: bool,
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -630,6 +635,12 @@ impl Server {
             }
             "usage_report" => {
                 let args: UsageArgs = serde_json::from_value(arguments).map_err(parse_error)?;
+                if let Some(id) = &args.id {
+                    return Ok(serde_json::to_value(self.vault.subject_history(id)?)?);
+                }
+                if args.history {
+                    return Ok(serde_json::to_value(self.vault.usage_history()?)?);
+                }
                 let since = args.since.as_deref().unwrap_or(DEFAULT_SINCE);
                 Ok(serde_json::to_value(self.vault.usage_report(since)?)?)
             }

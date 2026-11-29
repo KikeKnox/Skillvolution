@@ -295,3 +295,179 @@ fn events_rejects_a_limit_below_one() {
         );
     }
 }
+
+fn history(db: &Path, id: Option<&str>) -> Value {
+    let mut args = vec!["telemetry", "history", "--json"];
+    args.extend(id);
+    let output = run(db, &args);
+    assert!(output.status.success(), "{}", stderr(&output));
+    serde_json::from_str(&stdout(&output)).unwrap()
+}
+
+/// `seeded` plus a use history for `loaded-skill`: two loads on two days in two projects,
+/// one suggestion and one search hit.
+fn seeded_with_uses(dir: &Path) -> std::path::PathBuf {
+    let db = seeded(dir);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        r#"INSERT INTO events (at, kind, client, project, subject, version) VALUES
+             ('2001-01-01T00:00:00Z', 'load', 'claude-code', 'q', 'loaded-skill', 1),
+             ('2099-01-02T00:00:00Z', 'load', 'opencode', 'p', 'loaded-skill', 1);
+           INSERT INTO events (at, kind, client, project, data) VALUES
+             ('2099-01-02T00:00:00Z', 'suggest', 'claude-code', 'p',
+              '{"suggested":[{"id":"loaded-skill","version":1,"score":1.0}]}'),
+             ('2099-01-02T00:00:00Z', 'search', NULL, 'p',
+              '{"query":"x","total":1,"ids":["loaded-skill"]}');"#,
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn lifetime_history_outlives_the_event_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded(dir.path());
+    // Let the next open prune again: the 2001 search is past the retention.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM vault_meta WHERE key = 'events_pruned_on'", [])
+        .unwrap();
+    let report = history(&db, None);
+    let output = run(&db, &["telemetry", "events", "--kind", "search", "--json"]);
+    let kept: Vec<Value> = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(kept.len(), 4, "the 2001 event itself was pruned");
+
+    assert_eq!(report["first_at"], "2001-01-01T00:00:00Z");
+    assert_eq!(report["last_at"], "2099-01-01T00:00:00Z");
+    assert_eq!(
+        report["events"], 10,
+        "derived search_result rows are not events"
+    );
+    assert_eq!(report["searches"], 5);
+    assert_eq!(report["searches_empty"], 4);
+    assert_eq!(
+        report["sessions_by_client"],
+        json!([{"name": "claude-code", "count": 1}])
+    );
+    assert_eq!(
+        report["delegations_by_agent"],
+        json!([{"name": "sv-mid", "count": 2}])
+    );
+    assert_eq!(
+        report["delegations_by_model"],
+        json!([{"name": "sonnet", "count": 1}, {"name": "unknown", "count": 1}])
+    );
+    assert_eq!(
+        report["errors"],
+        json!([
+            {"name": "hook_error prompt:io", "count": 1},
+            {"name": "mcp_error get_skill:rejected", "count": 1}
+        ])
+    );
+    // A second read after the pruning gives the same totals.
+    assert_eq!(history(&db, None), report);
+    // The all-time totals are the sum of the daily ones.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mismatches: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM event_totals t FULL JOIN (
+                 SELECT kind, subject, version, detail, SUM(n) AS n FROM event_counts
+                 GROUP BY 1, 2, 3, 4) d USING (kind, subject, version, detail)
+             WHERE t.n IS NOT d.n",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mismatches, 0);
+}
+
+#[test]
+fn a_skills_history_has_its_dates_uses_and_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_with_uses(dir.path());
+    let skill = history(&db, Some("loaded-skill"));
+    assert_eq!(skill["kind"], "skill");
+    assert_eq!(skill["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(skill["versions"][0]["status"], "published");
+    assert_eq!(skill["created_at"], skill["versions"][0]["created_at"]);
+    assert_eq!(skill["uses"], 2);
+    assert_eq!(skill["projects"], 2);
+    assert_eq!(skill["first_used"], "2001-01-01T00:00:00Z");
+    assert_eq!(skill["last_used"], "2099-01-02T00:00:00Z");
+    assert_eq!(skill["versions"][0]["uses"], 2);
+    assert_eq!(
+        skill["counts"],
+        json!([
+            {"name": "load", "count": 2},
+            {"name": "search_result", "count": 1},
+            {"name": "suggested", "count": 1}
+        ])
+    );
+    assert_eq!(
+        skill["uses_by_client"],
+        json!([{"name": "claude-code", "count": 1}, {"name": "opencode", "count": 1}])
+    );
+    assert_eq!(
+        history(&db, Some("reported-skill"))["outcomes"],
+        json!({"helped": 1, "failed": 0, "not_applicable": 0})
+    );
+    // A delegated agent that was never published still has a history.
+    let agent = history(&db, Some("sv-mid"));
+    assert_eq!(agent["kind"], Value::Null);
+    assert_eq!(agent["uses"], 2);
+
+    let text = stdout(&run(&db, &["telemetry", "history", "loaded-skill"]));
+    assert!(text.contains("loaded-skill (skill)"), "{text}");
+    assert!(
+        text.contains("Uses: 2 in 2 projects, 2001-01-01T00:00:00Z to 2099-01-02T00:00:00Z"),
+        "{text}"
+    );
+    for bad in ["nothing-here", "Not An Id"] {
+        let output = run(&db, &["telemetry", "history", bad]);
+        assert!(!output.status.success(), "{bad}");
+    }
+    let empty = tempfile::tempdir().unwrap();
+    let output = run(&empty.path().join("e.db"), &["telemetry", "history"]);
+    assert!(stdout(&output).contains("No usage recorded yet."));
+}
+
+#[test]
+fn the_mcp_usage_report_serves_the_lifetime_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_with_uses(dir.path());
+    // Before the server runs: its rejected call is recorded as an mcp_error.
+    let (lifetime, skill) = (history(&db, None), history(&db, Some("loaded-skill")));
+    let mut child = support::cli()
+        .args(["--db", db.to_str().unwrap(), "serve", "--project", "proj"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for (id, arguments) in [
+        (1, json!({"history": true})),
+        (2, json!({"id": "loaded-skill"})),
+        (3, json!({"id": "Bad Id"})),
+    ] {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                   "params":{"name":"usage_report","arguments":arguments}})
+        )
+        .unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let text = |i: usize| -> Value {
+        serde_json::from_str(replies[i]["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(text(0), lifetime);
+    assert_eq!(text(1), skill);
+    assert_eq!(replies[2]["result"]["isError"], true);
+}

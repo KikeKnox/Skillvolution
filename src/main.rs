@@ -335,6 +335,27 @@ fn main() -> Result<()> {
                 print!("{}", report.render());
             }
         }
+        Command::Telemetry(TelemetryCommand::History { id, json }) => {
+            let vault = open(&cli.db)?;
+            match id {
+                Some(id) => {
+                    let history = vault.subject_history(&id)?;
+                    if json {
+                        print_json(&history)?;
+                    } else {
+                        print!("{}", history.render());
+                    }
+                }
+                None => {
+                    let history = vault.usage_history()?;
+                    if json {
+                        print_json(&history)?;
+                    } else {
+                        print!("{}", history.render());
+                    }
+                }
+            }
+        }
         Command::Telemetry(TelemetryCommand::Events {
             kind,
             since,

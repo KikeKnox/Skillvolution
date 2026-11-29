@@ -24,7 +24,7 @@ pub use promotion::{
 };
 pub use revisions::{Proposal, Revision, SkillView, kind_conflict};
 pub use search::{SearchPage, SkillMetadata};
-pub use telemetry::{DEFAULT_SINCE, EventRecord, UsageReport};
+pub use telemetry::{DEFAULT_SINCE, EventRecord, History, SubjectHistory, UsageReport};
 pub use transfer::{ImportReport, PurgeReport};
 
 use anyhow::{Result, bail, ensure};
@@ -258,6 +258,138 @@ const MIGRATIONS: &[&str] = &[
             model, tier, COALESCE(effort, ''), 0
         FROM agent_models ORDER BY client, tier;
     DROP TABLE agent_models;",
+    // v10: permanent usage totals, daily (`event_counts`) and over all time
+    // (`event_totals`), backfilled from the events still kept and then maintained by the
+    // `events_count` trigger.
+    "CREATE TABLE event_counts (
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        client TEXT NOT NULL DEFAULT '',
+        project TEXT NOT NULL DEFAULT '',
+        subject TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 0,
+        detail TEXT NOT NULL DEFAULT '',
+        n INTEGER NOT NULL CHECK(n > 0),
+        PRIMARY KEY (day, kind, client, project, subject, version, detail)
+    ) WITHOUT ROWID;
+    CREATE INDEX event_counts_subject ON event_counts(subject, kind);
+    CREATE TABLE event_totals (
+        kind TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 0,
+        detail TEXT NOT NULL DEFAULT '',
+        n INTEGER NOT NULL CHECK(n > 0),
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL,
+        PRIMARY KEY (kind, subject, version, detail)
+    ) WITHOUT ROWID;
+    CREATE INDEX event_totals_subject ON event_totals(subject, kind);
+    INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+    SELECT substr(e.at, 1, 10), e.kind, COALESCE(e.client, ''), COALESCE(e.project, ''),
+        COALESCE(e.subject, ''), COALESCE(e.version, 0),
+        substr(CASE e.kind
+                WHEN 'search' THEN CASE WHEN json_extract(e.data, '$.total') = 0 THEN 'empty' ELSE '' END
+                WHEN 'delegation' THEN COALESCE(json_extract(e.data, '$.model'), '')
+                WHEN 'outcome' THEN COALESCE(json_extract(e.data, '$.result'), '')
+                WHEN 'mcp_error' THEN COALESCE(json_extract(e.data, '$.tool'), '') || ':' || COALESCE(json_extract(e.data, '$.class'), '')
+                WHEN 'hook_error' THEN COALESCE(json_extract(e.data, '$.hook'), '') || ':' || COALESCE(json_extract(e.data, '$.class'), '')
+                ELSE '' END, 1, 64), COUNT(*)
+    FROM events e
+    WHERE true GROUP BY 1, 2, 3, 4, 5, 6, 7;
+    INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+    SELECT e.kind, COALESCE(e.subject, ''), COALESCE(e.version, 0),
+        substr(CASE e.kind
+                WHEN 'search' THEN CASE WHEN json_extract(e.data, '$.total') = 0 THEN 'empty' ELSE '' END
+                WHEN 'delegation' THEN COALESCE(json_extract(e.data, '$.model'), '')
+                WHEN 'outcome' THEN COALESCE(json_extract(e.data, '$.result'), '')
+                WHEN 'mcp_error' THEN COALESCE(json_extract(e.data, '$.tool'), '') || ':' || COALESCE(json_extract(e.data, '$.class'), '')
+                WHEN 'hook_error' THEN COALESCE(json_extract(e.data, '$.hook'), '') || ':' || COALESCE(json_extract(e.data, '$.class'), '')
+                ELSE '' END, 1, 64), COUNT(*), MIN(e.at), MAX(e.at)
+    FROM events e
+    WHERE true GROUP BY 1, 2, 3, 4;
+    INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+    SELECT substr(e.at, 1, 10), 'search_result', COALESCE(e.client, ''), COALESCE(e.project, ''),
+        j.value, 0,
+        '', COUNT(*)
+    FROM events e, json_each(e.data, '$.ids') j
+    WHERE e.kind = 'search' AND j.type = 'text' GROUP BY 1, 2, 3, 4, 5, 6, 7;
+    INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+    SELECT 'search_result', j.value, 0,
+        '', COUNT(*), MIN(e.at), MAX(e.at)
+    FROM events e, json_each(e.data, '$.ids') j
+    WHERE e.kind = 'search' AND j.type = 'text' GROUP BY 1, 2, 3, 4;
+    INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+    SELECT substr(e.at, 1, 10), 'suggested', COALESCE(e.client, ''), COALESCE(e.project, ''),
+        json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
+        '', COUNT(*)
+    FROM events e, json_each(e.data, '$.suggested') j
+    WHERE e.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6, 7;
+    INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+    SELECT 'suggested', json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
+        '', COUNT(*), MIN(e.at), MAX(e.at)
+    FROM events e, json_each(e.data, '$.suggested') j
+    WHERE e.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL GROUP BY 1, 2, 3, 4;
+    CREATE TRIGGER events_count AFTER INSERT ON events
+    BEGIN
+        INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+        SELECT substr(NEW.at, 1, 10), NEW.kind, COALESCE(NEW.client, ''), COALESCE(NEW.project, ''),
+            COALESCE(NEW.subject, ''), COALESCE(NEW.version, 0),
+            substr(CASE NEW.kind
+                WHEN 'search' THEN CASE WHEN json_extract(NEW.data, '$.total') = 0 THEN 'empty' ELSE '' END
+                WHEN 'delegation' THEN COALESCE(json_extract(NEW.data, '$.model'), '')
+                WHEN 'outcome' THEN COALESCE(json_extract(NEW.data, '$.result'), '')
+                WHEN 'mcp_error' THEN COALESCE(json_extract(NEW.data, '$.tool'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+                WHEN 'hook_error' THEN COALESCE(json_extract(NEW.data, '$.hook'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+                ELSE '' END, 1, 64), 1
+        WHERE true
+        ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
+        INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+        SELECT NEW.kind, COALESCE(NEW.subject, ''), COALESCE(NEW.version, 0),
+            substr(CASE NEW.kind
+                WHEN 'search' THEN CASE WHEN json_extract(NEW.data, '$.total') = 0 THEN 'empty' ELSE '' END
+                WHEN 'delegation' THEN COALESCE(json_extract(NEW.data, '$.model'), '')
+                WHEN 'outcome' THEN COALESCE(json_extract(NEW.data, '$.result'), '')
+                WHEN 'mcp_error' THEN COALESCE(json_extract(NEW.data, '$.tool'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+                WHEN 'hook_error' THEN COALESCE(json_extract(NEW.data, '$.hook'), '') || ':' || COALESCE(json_extract(NEW.data, '$.class'), '')
+                ELSE '' END, 1, 64), 1, NEW.at, NEW.at
+        WHERE true
+        ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
+            n = n + excluded.n,
+            first_at = min(first_at, excluded.first_at),
+            last_at = max(last_at, excluded.last_at);
+        INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+        SELECT substr(NEW.at, 1, 10), 'search_result', COALESCE(NEW.client, ''), COALESCE(NEW.project, ''),
+            j.value, 0,
+            '', 1
+        FROM json_each(NEW.data, '$.ids') j
+        WHERE NEW.kind = 'search' AND j.type = 'text'
+        ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
+        INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+        SELECT 'search_result', j.value, 0,
+            '', 1, NEW.at, NEW.at
+        FROM json_each(NEW.data, '$.ids') j
+        WHERE NEW.kind = 'search' AND j.type = 'text'
+        ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
+            n = n + excluded.n,
+            first_at = min(first_at, excluded.first_at),
+            last_at = max(last_at, excluded.last_at);
+        INSERT INTO event_counts (day, kind, client, project, subject, version, detail, n)
+        SELECT substr(NEW.at, 1, 10), 'suggested', COALESCE(NEW.client, ''), COALESCE(NEW.project, ''),
+            json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
+            '', 1
+        FROM json_each(NEW.data, '$.suggested') j
+        WHERE NEW.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL
+        ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
+        INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
+        SELECT 'suggested', json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
+            '', 1, NEW.at, NEW.at
+        FROM json_each(NEW.data, '$.suggested') j
+        WHERE NEW.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL
+        ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
+            n = n + excluded.n,
+            first_at = min(first_at, excluded.first_at),
+            last_at = max(last_at, excluded.last_at);
+    END;",
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64 + 1;
 /// `PRAGMA application_id` of a Skillvolution vault ("SKV1"), so another

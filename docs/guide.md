@@ -423,10 +423,12 @@ The vault records what it is used for, on your machine only: searches (and wheth
 anything), suggestions, loads, outcomes, publishes and rejections, delegations, reminders, agent
 installs and promotions, and MCP or hook errors, each with the client, its version, and the
 project key. It never stores prompt text, transcripts, file contents, or absolute paths, keeps
-rows for 180 days, leaves them out of `export`, and sends nothing anywhere.
-`skillvolution telemetry summary` and `telemetry events` read it, and so does the `usage_report`
-MCP tool, which the `evolution` skill points agents to when a question is about how the vault is
-used.
+each event for 180 days, leaves them out of `export`, and sends nothing anywhere. Daily totals of
+those events are kept for good, so lifetime figures (how often a skill was loaded or an agent
+delegated to since it was created, searches, sessions, errors) survive the 180 days; they hold
+counts and ids only. `skillvolution telemetry summary`, `telemetry events` and
+`telemetry history [ID]` read it, and so does the `usage_report` MCP tool, which the `evolution`
+skill points agents to when a question is about how the vault is used.
 
 ## Safety and limitations
 
