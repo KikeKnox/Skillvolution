@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com), except that
 each version heading is `## [vX.Y.Z]` with the date on the next line: the
 release tooling uses the heading as the GitHub release title.
 
+## [Unreleased]
+
+### Added
+
+- `scripts/release.sh X.Y.Z`: one command for a release. It checks for a clean, up-to-date
+  `main`, bumps `Cargo.toml`/`Cargo.lock`, turns this section into the version heading,
+  checks the release title with `dist manifest`, commits, creates an annotated tag, and
+  pushes. See CONTRIBUTING.md.
+- `docs/guide.md`: the user guide (install options, setup, subagents, manual publishing,
+  curation, doctor, upgrading, uninstall, safety, FAQ).
+
+### Changed
+
+- The README is shorter: overview, quick start, supported clients, and the CLI table. Its
+  reference sections moved unchanged to `docs/guide.md`, and the MCP tools table to
+  `docs/cli.md`. The install boxes hold only the command.
+- CI runs on every branch push, not only on `main`, and checks the OpenCode plugin with
+  Node 26 (`actions/setup-node` v7).
+
 ## [v0.7.1]
 
 _2026-11-28_
@@ -103,6 +122,9 @@ as Claude Code's.
 ## [v0.6.1]
 
 _2026-11-27_
+
+> Not released on its own: no `v0.6.1` tag, GitHub release or binaries were published.
+> These changes first shipped in v0.7.0.
 
 OpenCode 2.x: the Skillvolution plugin failed to load there ("Plugin must export a default
 definition with an id and an effect or setup function"), so OpenCode 2.x sessions got no
@@ -297,7 +319,9 @@ Windows and its GitHub release was published without binaries or installers. Rer
 
 _2026-10-04_
 
-Tagged but never published with binaries; see v0.4.1.
+> The GitHub release for v0.4.0 has no binaries or installers: its CI run failed on
+> Windows and the release workflow still published it with only `dist-manifest.json`, so
+> its download links 404. Install v0.4.1 instead (see v0.4.1).
 
 ### Added
 
@@ -445,6 +469,9 @@ _2026-09-27_
 
 _2026-09-22_
 
+> Not released on its own: no `v0.2.1` tag, GitHub release or binaries were published.
+> These changes first shipped in v0.3.0.
+
 ### Fixed
 
 - Stop-hook feedback is delivered as `additionalContext` instead of
@@ -468,6 +495,9 @@ _2026-09-22_
 ## [v0.1.2]
 
 _2026-09-21_
+
+> Not released on its own: the `v0.1.2` tag exists only locally (it was never pushed to
+> GitHub), so no release or binaries were built. These changes first shipped in v0.2.0.
 
 ### Added
 
