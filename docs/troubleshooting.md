@@ -64,7 +64,7 @@ sanitized directory name differs (see
 - Outside a git repository there is no project scope at all — publish globally or move
   the work inside a repo.
 - A deprecated skill is still returned by `get_skill` but excluded from `search_skills`
-  and the session catalog; check `skillvolution show ID`.
+  and the full session catalog (Cursor); check `skillvolution show ID`.
 
 ## The review reminder never fires
 
@@ -258,6 +258,6 @@ elsewhere). Backups and the database are deliberately left behind by
 
 All `hook` subcommands fail open: an error prints `skillvolution hook: …` on stderr and
 the process still exits 0, so a broken vault or payload never blocks the client. If a
-reminder or catalog silently didn't appear, run the hook command yourself with a
+reminder or session-start text silently didn't appear, run the hook command yourself with a
 representative payload — e.g. `echo '{"session_id":"x"}' | skillvolution hook stop
 --client devin` — and read stderr.

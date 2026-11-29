@@ -11,8 +11,9 @@ Skillvolution is a single Rust binary — CLI, hook runner, and local MCP server
 over one SQLite vault shared by Claude Code, OpenCode, Devin CLI, Codex CLI, Gemini CLI,
 and Cursor.
 
-- **Agents reuse what worked.** Matching skills reach the agent three ways: a catalog at
-  session start, suggestions with each prompt, and its own `search_skills` calls.
+- **Agents reuse what worked.** Matching skills reach the agent three ways: suggestions with
+  each prompt, a short note at session start (a full catalog for Cursor, which has no
+  per-prompt suggestions), and its own `search_skills` calls.
 - **Every applied skill gets a verdict.** Agents report `helped`, `failed`, or
   `not_applicable`, and ranking follows that track record.
 - **New lessons are reviewed before they go in.** A fresh-context subagent judges each
@@ -28,7 +29,7 @@ flowchart TD
     task(["Task or prompt"]) --> retrieve
     subgraph retrieve["1. Retrieve"]
         direction LR
-        catalog["Session catalog<br/>top 30 skills"]
+        catalog["Session start<br/>use-the-vault note<br/>(full catalog: Cursor)"]
         suggest["Per-prompt suggestions<br/>hook prompt"]
         search["search_skills<br/>+ get_skill"]
     end
@@ -119,14 +120,14 @@ source, and the supported platforms: [docs/guide.md#install](docs/guide.md#insta
 
 ## Supported clients
 
-| Client | `--client` | Session catalog | Per-prompt suggestions | Review reminder | Verified live |
+| Client | `--client` | Session start | Per-prompt suggestions | Review reminder | Verified live |
 |---|---|---|---|---|---|
-| Claude Code | `claude-code` | `SessionStart` hook | `UserPromptSubmit` | Stop hook continues the turn | catalog and reminder |
-| OpenCode | `opencode` | plugin | plugin (`chat.message` on 1.x, `session.hook("prompt")` on 2.x) | added to later turns' system prompt; never blocks | — |
-| Devin CLI | `devin` | `SessionStart` hook | `UserPromptSubmit` | `{"decision":"block"}` | — |
-| Codex CLI | `codex` | `SessionStart` hook | `UserPromptSubmit` | `{"decision":"block"}` | — |
-| Gemini CLI | `gemini` | `SessionStart` hook | `BeforeAgent` | `{"decision":"deny"}` | — |
-| Cursor | `cursor` | `sessionStart` hook | none (its prompt hook can't add context) | `{"followup_message": …}` | — |
+| Claude Code | `claude-code` | `SessionStart` hook, lean | `UserPromptSubmit` | Stop hook continues the turn | session start and reminder |
+| OpenCode | `opencode` | plugin, lean | plugin (`chat.message` on 1.x, `session.hook("prompt")` on 2.x) | added to later turns' system prompt; never blocks | — |
+| Devin CLI | `devin` | `SessionStart` hook, lean | `UserPromptSubmit` | `{"decision":"block"}` | — |
+| Codex CLI | `codex` | `SessionStart` hook, lean | `UserPromptSubmit` | `{"decision":"block"}` | — |
+| Gemini CLI | `gemini` | `SessionStart` hook, lean | `BeforeAgent` | `{"decision":"deny"}` | — |
+| Cursor | `cursor` | `sessionStart` hook, full catalog | none (its prompt hook can't add context) | `{"followup_message": …}` | — |
 
 Setup detects a client by its CLI on `PATH` (`claude`, `opencode`, `devin`, `codex`,
 `gemini`, `cursor-agent`/`cursor`) or by an existing config directory. Exact file

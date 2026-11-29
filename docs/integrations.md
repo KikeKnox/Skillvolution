@@ -32,8 +32,8 @@ its own marker `skillvolution-managed:<name>:vN`. Where this page says "the skil
 file" below, it means all four. The `AGENTS.md`/`GEMINI.md` marker block and the
 Cursor rule mention `skill-acquisition`, `skill-evaluation` and `agent-evaluation`.
 
-Retrieval happens in two hooks: `session-start` (catalog) and `prompt` (skills
-matching each submitted prompt, see
+Retrieval happens in two hooks: `session-start` (a lean note, or the full catalog for
+Cursor) and `prompt` (skills matching each submitted prompt, see
 [architecture.md](architecture.md#prompt-hook)). `prompt` is wired as
 `UserPromptSubmit` for Claude Code, Codex, and Devin, `BeforeAgent` for Gemini CLI,
 via the plugin's `chat.message` for OpenCode 1.x (`session.hook("prompt")` on 2.x), and not at all for Cursor.
@@ -100,8 +100,8 @@ vault agents visible from the project apart from foreign ones when a delegation 
 
 Legacy cleanup: a Skillvolution-managed block in `CLAUDE.md` is removed.
 
-**Reminder behavior** (verified live): `SessionStart` prints the catalog as
-`hookSpecificOutput.additionalContext` JSON; plain stdout reaches the model only
+**Reminder behavior** (verified live): `SessionStart` prints its session-start text (the
+lean form for Claude Code) as `hookSpecificOutput.additionalContext` JSON; plain stdout reaches the model only
 as a "hook success" status line. `Stop` scans the session transcript JSONL from the stored offset;
 work = `Edit`/`Write`/`MultiEdit`/`NotebookEdit`, a successful `get_skill`, or a delegation to a managed vault agent visible from the current project (Claude Code `Agent`/`Task`; not `sv-*`; the generated file must carry the skillvolution marker), a review
 counts only when `publish_skill`, `publish_agent` or `report_skill_outcome` succeeds. If the latest work is
@@ -160,10 +160,10 @@ never recreated.
 
 **OpenCode 1.x and 2.x**: the same `plugins/skillvolution.js` loads in both. 1.x runs its `server`
 hooks (`experimental.chat.system.transform`, `chat.message`, `tool.execute.after`, `event`). 2.x runs
-`setup`, which registers `session.hook("context")` (catalog), `session.hook("prompt")` (suggestions),
+`setup`, which registers `session.hook("context")` (session-start note), `session.hook("prompt")` (suggestions),
 `tool.hook("execute.after")` (work and delegations) and `event.subscribe` (turn ends). Behavior is the same.
 
-**Reminder behavior** (plugin, not hooks): the plugin injects the catalog
+**Reminder behavior** (plugin, not hooks): the plugin injects the session-start note
 into the system prompt, tracks work (`edit`, `write`, `multiedit`, `patch`,
 `apply_patch`, a tool ending in `get_skill`, or a `task` (1.x) / `subagent` (2.x) delegation to a managed vault agent (not `sv-*`; the generated file must carry the skillvolution marker)) and review tools (any tool containing
 `publish_skill`, `publish_agent` or `report_skill_outcome`) per top-level session — a subagent session's
@@ -173,8 +173,8 @@ work. For each new user message, the `chat.message` hook (2.x: `session.hook("pr
 message's non-synthetic text parts as `{"prompt": ...}` on stdin, `--project KEY` in
 project setups, a 15-second timeout) and the plugin appends the suggestions to that
 turn's system prompt; subagent sessions get none, and a failed lookup only costs that
-turn's suggestions. The plugin never spawns its own prompt turn, retries catalog-load
-failures, and strips an inherited `CLAUDE_PROJECT_DIR` from the child environment.
+turn's suggestions. The plugin never spawns its own prompt turn, retries session-start
+load failures, and strips an inherited `CLAUDE_PROJECT_DIR` from the child environment.
 Every call names `--client opencode`, so the telemetry attributes it to OpenCode: each
 top-level `task`/`subagent` delegation is recorded through `hook delegation` and each
 reminder that fires through `hook reminder`, both fire and forget.
@@ -325,7 +325,7 @@ session.
 `.cursor/mcp.json`, `.cursor/hooks.json`, `.cursor/cli.json` (same
 permission grant), and `.cursor/rules/skillvolution.mdc` — a rule file with
 `alwaysApply: true` carrying the trigger instruction. There is no global
-rules file, so globally the skills plus the SessionStart catalog are the only
+rules file, so globally the skills plus the full SessionStart catalog are the only
 trigger. The rule mentions `skill-acquisition`, `skill-evaluation` and
 `agent-evaluation` too.
 
@@ -349,7 +349,7 @@ added only when the file doesn't already carry it:
 Its `beforeSubmitPrompt` hook can only allow the prompt or block it
 (`continue`/`user_message`) and has no field to add context for the model, so there is
 nothing for `hook prompt` to return (`hook prompt --client cursor` is rejected).
-Retrieval relies on the SessionStart catalog, the skills, and the rule file.
+Retrieval relies on the full SessionStart catalog, the skills, and the rule file.
 
 **Unverified**: hook events and the `postToolUse` matcher not verified
 against a live Cursor session; the `MCP:skillvolution_*` tool naming and the
@@ -365,8 +365,8 @@ client it serves from the `--client` that setup writes into every MCP entry (`do
 rerun of setup adds it to an install from before v0.7.0); `search_agents`, `install_agent`,
 `list_models` and `publish_agent` are in the permission grants shown above for OpenCode, and
 Claude Code's `mcp__skillvolution` grant covers them. At session start Claude Code and OpenCode
-also get an agents block in the catalog (installed agents, then vault agents not yet installed,
-ids and descriptions only), none for a subagent session; managed agent files that are behind
+also get a note to check `search_agents` before delegating, and the agent upkeep notices (no
+agent list), none of it for a subagent session; managed agent files that are behind
 the vault are refreshed (an update that changes the tier, adds skills or widens the tools waits
 for `agents sync`) and heavily used agents are promoted to a per-user install (see
 [architecture.md](architecture.md#agents)). OpenCode 1.x does not hot-reload agent files, so the

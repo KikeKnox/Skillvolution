@@ -13,7 +13,7 @@ client hooks.
 |---|---|
 | `skill_file.rs` | SKILL.md / AGENT.md frontmatter parser and YAML scalar quoting |
 | `agents/` | Built-in workers and per-client agent files, split by seam: `mod.rs` (`Target`, built-ins), `models.rs` (tier to model mapping), `resolve.rs` (`Agent`, `resolve`), `render.rs` (rendering, hash), `marker.rs` (marker, file state), `plan.rs` (what to write, placement), `install.rs` (the shared `install` behind `agents add` and `install_agent`, `remove`), `sync.rs` (`sync`, session refresh), `import.rs` |
-| `agent_session.rs` | What session start does about agents: refresh stale managed files, retire project copies of promoted agents, promote heavily used agents once a day, and the catalog's agents block |
+| `agent_session.rs` | What session start does about agents: refresh stale managed files, retire project copies of promoted agents, promote heavily used agents once a day, and print the upkeep notices |
 | `clients/` | The client registry: one `ClientSpec` per client (`clients/<client>.rs`: detection, setup, hooks, agent generation) and `version.rs` (per-version `Caps`, `<cli> --version` detection). Code that works on every client iterates `ClientKind::ALL` and reads the spec |
 | `main.rs` | `Cli` and `main()`: the top-level command dispatch |
 | `cli/` | Binary-private: `args.rs` (clap types), `agents.rs` (`agents` subcommands), `publish.rs` (`publish`, `get`, `list` output), `hook.rs` (`hook` subcommands), `common.rs` (db, project detection, stdin and JSON helpers) |
@@ -142,7 +142,7 @@ From `src/vault/search.rs`:
 
   The factor is in `(0, 2)`; `not_applicable` outcomes do not affect it.
 - Ranked ordering: score after multiplier, then `net` descending, then `id` ascending.
-- Empty query (catalog): `net` descending, then `id` ascending.
+- Empty query (full catalog, Cursor's session start): `net` descending, then `id` ascending.
 - The `helped`/`failed`/`not_applicable` counts returned with each hit are the current
   version's only.
 - Limits: `limit` 1–100, `offset` >= 0, query at most 512 UTF-8 bytes with no NUL.
@@ -194,18 +194,23 @@ The reminder text is `STOP_REASON` in `hook.rs`: it asks for `report_skill_outco
 `{"decision":"approve","reason":"Skillvolution-managed tool"}` for
 `run_subagent`, `read_subagent` and every `mcp__skillvolution__*` tool.
 
-`session-start` prints the catalog as a JSON payload: `hookSpecificOutput.additionalContext`
-for Claude Code, Devin, Codex, and Gemini, `additional_context` for Cursor. Its header
-tells the agent to check the catalog (`search_skills` if nothing fits; matches are also
-suggested per request), say in one line which skill it applies, and follow
-`skill-acquisition` when it lacks the know-how. For a client with subagents (Claude Code,
-OpenCode) and a top-level session it also prints the agents block and does the agent upkeep
-described under [Agents](#agents); a subagent session gets neither.
+`session-start` prints a JSON payload: `hookSpecificOutput.additionalContext` for Claude Code,
+Devin, Codex, Gemini, and OpenCode, `additional_context` for Cursor. The form follows
+`--client`, with no configuration. Clients that get suggestions with each prompt (Claude Code,
+OpenCode, Devin, Codex, Gemini) get the lean form: a note to use the vault (suggested skills
+come with each request, otherwise run `search_skills`; follow `skill-acquisition` when the
+know-how is missing) and the number of published skills visible to the project. It lists no
+skills and no agents. A top-level session of a client with subagents (Claude Code, OpenCode)
+also gets a line to run `search_agents` before delegating and `install_agent` for a match, and
+the agent upkeep notices described under [Agents](#agents) (updated agent files, with a restart
+note when needed, and updates held for `agents sync`). A subagent session gets neither. Cursor
+has no per-prompt suggestions, so it gets the full form: the same header plus up to 30 visible
+skills by track record. The `session_start` event records `lean`.
 
 ### Prompt hook
 
 `hook prompt` is prompt-time retrieval: SessionStart runs before the task is known, so
-the catalog alone rarely surfaces the right skill. The hook reads the payload's `prompt`
+the session start alone rarely surfaces the right skill. The hook reads the payload's `prompt`
 field and runs, in `hook.rs`:
 
 1. **Keywords** — split on non-alphanumerics, lowercase and fold Latin diacritics (the
@@ -278,7 +283,7 @@ fresh subagent following `skill-evaluation` (`agent-evaluation` for `publish_age
 
 | Skill | Purpose |
 |---|---|
-| `evolution` (v14) | The vault loop: search and apply, report outcomes, reflect, dispatch the evaluator, publish |
+| `evolution` (v15) | The vault loop: search and apply, report outcomes, reflect, dispatch the evaluator, publish |
 | `skill-evaluation` | The evaluator subagent's rubric: hard gates, 16-point rubric (keep at 11+), verdict format `publish_skill` expects |
 | `skill-acquisition` | What an agent follows on noticing it lacks know-how: vault first, then local and authoritative sources, a small experiment, stop-loss, capture |
 | `agent-evaluation` | The evaluator's rubric for a vault agent: hard gates (bounded role, no delegation, verifiable output contract, listed skills exist, verified, safe), 16-point rubric (keep at 11+), verdict format `publish_agent` expects |
@@ -296,7 +301,7 @@ have the evaluator follow `skill-evaluation`.
 
 Subagent definitions live in the same vault as skills (`skills.kind = 'agent'`, metadata in
 `revisions.meta`) and share versioning, scope, outcomes and export/import. They are excluded from
-`search_skills`, the skills part of the SessionStart catalog and prompt suggestions (`search()` is
+`search_skills`, the full SessionStart catalog (Cursor) and prompt suggestions (`search()` is
 skills only; `search_kind` selects by kind). They have their own surface: `list --kind agent` on the
 CLI and the MCP tools `search_agents`, `install_agent`, `list_models` and `publish_agent`
 (`mcp_agents.rs`; none returns an agent's body, and `get_skill` refuses an agent id). The MCP
@@ -371,8 +376,8 @@ step best effort and never failing the hook):
    rewritten with the same expected render `sync` uses, so a model pinned by `install_agent`
    survives. Edited and foreign files are never touched, and neither is a new version that
    `sync` flags as a tier change, added skills or widened tools (or whose installed revision
-   is gone): the catalog lists it as `<id> vN available (needs review)`, pointing at
-   `skillvolution agents sync`. The catalog notes the refresh, and a restart for clients that
+   is gone): session start reports it as `<id> vN available (needs review)`, pointing at
+   `skillvolution agents sync`. Session start also notes the refresh, and a restart for clients that
    cannot hot-reload (OpenCode 1.x).
 2. Project copies of agents that were already promoted are retired when they are managed, unedited
    and the per-user copy exists.
@@ -382,9 +387,8 @@ step best effort and never failing the hook):
    of the active projects (any event in the window), in more than 5 projects, with a mean of 3
    delegations per using project; `agents promotion` shows and overrides these. Project-scope
    agents never promote. `doctor` lists the candidates and promotes them only with `--fix`.
-4. The catalog's agents block lists the agents installed for the client (local or per user, with
-   versions), then vault agents visible from the project that are not installed (id, version, tier,
-   description; at most 15 lines), and asks the agent to check them before the client's own.
+4. The session-start note for a top-level session asks the agent to run `search_agents` before
+   delegating and to install a match with `install_agent`. It lists no agents, installed or vault.
 
 Not supported: `role: primary`, Codex/Cursor/Hermes/Antigravity targets (Cursor only reads
 `.claude/agents/`).
@@ -435,7 +439,7 @@ when a CLI on `PATH` gives no readable version.
 
 ## Doctor
 
-`skillvolution doctor` is read-only. Managed agent files get warn-only checks (edited, outdated, missing from the vault, no model for the tier, catalog size), each client gets a version check, and agents that pass the promotion thresholds are listed as candidates. It opens the vault read-only (schema
+`skillvolution doctor` is read-only. Managed agent files get warn-only checks (edited, outdated, missing from the vault, no model for the tier), each client gets a version check, and agents that pass the promotion thresholds are listed as candidates. It opens the vault read-only (schema
 version, `PRAGMA quick_check`, FTS orphan check, stats) and diffs each
 detected client's files against what `setup` would write — stale skill
 versions (each managed skill checked separately), missing configured binaries, Claude MCP registration status, and

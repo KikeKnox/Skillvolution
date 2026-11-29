@@ -18,6 +18,15 @@ release tooling uses the heading as the GitHub release title.
 
 ### Changed
 
+- `hook session-start` is lean for clients that get suggestions with each prompt (Claude Code,
+  OpenCode, Devin CLI, Codex CLI, Gemini CLI): a short note to use the vault, the number of
+  skills visible to the project, and for Claude Code and OpenCode top-level sessions a pointer
+  to `search_agents` and `install_agent`. It still prints the agent upkeep notices. The full
+  catalog of up to 30 skills stays for Cursor, its only trigger. The agents list is gone from
+  the catalog, and `doctor` no longer estimates the catalog's token size. The `evolution`
+  skill is v15 (step 1 scans the session catalog "if the session has one"). The
+  `session_start` event records `lean: true|false`. On a 94-skill vault the session start
+  drops from about 9 KB to about 0.6 KB of context.
 - The README is shorter: overview, quick start, supported clients, and the CLI table. Its
   reference sections moved unchanged to `docs/guide.md`, and the MCP tools table to
   `docs/cli.md`. The install boxes hold only the command.

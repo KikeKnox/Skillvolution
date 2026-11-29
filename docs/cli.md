@@ -221,23 +221,31 @@ wired by `setup`; the exact matcher and event each client uses is in
 skillvolution hook session-start [--client CLIENT] [--project KEY]
 ```
 
-Prints the skill catalog as session context: a header telling the agent to check it
-before non-trivial work (matching skills are also suggested with each request) and say
-in one line which skill it applies (or that none matched), and to follow the
-`skill-acquisition` skill when it lacks the know-how, then up to 30 published skills visible to the project with id, version, description,
-and helped/failed counts (or `No published skills are visible to this project yet.`).
+Prints the session-start context. The form follows `--client`, with no configuration:
 
-For a client with subagents (Claude Code and OpenCode) and a top-level session, the catalog
-is followed by an agents block: the Skillvolution agents installed for that client (local or
-per-user, with versions), then vault agents visible from the project that are not installed
-(id, version, tier and description only; at most 15 lines, then a pointer to `search_agents`),
-with the instruction to check them before the client's own agents. Subagent sessions get no
-agents block. Before printing, the hook does the agent upkeep: managed agent files that are
-behind the vault are rewritten (never hand-edited or foreign ones; one `agent_update` event
-each, and the output says so, adding a restart note for clients that cannot hot-reload),
-project copies of agents already promoted are retired, and once a UTC day agents that pass the
-promotion thresholds are installed per user (see [agents promotion](#agents)). Nothing in the
-upkeep can fail the hook or runs a client CLI.
+- **Lean** for clients that get suggestions with each prompt (Claude Code, OpenCode, Devin
+  CLI, Codex CLI, Gemini CLI): a short instruction to use the vault (skills matching each
+  request are suggested with it; otherwise run `search_skills`; follow `skill-acquisition`
+  when the know-how is missing), the number of published skills visible to the project (or
+  `no published skills are visible to this project yet`). It lists no skills and no agents.
+  For Claude Code and OpenCode, a top-level session also gets a line to run `search_agents`
+  before delegating and install a match with `install_agent`. Subagent sessions get no such
+  line.
+- **Full** for Cursor only, whose prompt hook can't add context, so the catalog is its only
+  trigger: the same header, then up to 30 published skills visible to the project with id,
+  version, description, and helped/failed counts (or `No published skills are visible to
+  this project yet.`).
+
+For Claude Code and OpenCode in a top-level session, the output also carries the agent upkeep
+notices: agent files updated to the vault's version (with a restart note for clients that
+cannot hot-reload) and agent updates held for review (run `skillvolution agents sync`). Before
+printing, the hook does the agent upkeep: managed agent files that are behind the vault are
+rewritten (never hand-edited or foreign ones; one `agent_update` event each), project copies
+of agents already promoted are retired, and once a UTC day agents that pass the promotion
+thresholds are installed per user (see [agents promotion](#agents)). Nothing in the upkeep can
+fail the hook or runs a client CLI. Subagent sessions get no upkeep, and no notices.
+
+The `session_start` event records the visible skill count and `lean: true|false`.
 
 `--client` selects the output envelope (default `claude-code`): `claude-code`, `devin`,
 `codex`, and `gemini` print
@@ -480,8 +488,8 @@ included, no exclusive lock needed). `PATH` must not exist. Prints `Backed up to
 Subagent definitions kept in the vault and generated into client files. Applies to Claude Code
 and OpenCode. `agents add/remove/sync` are the human commands; the `install_agent` MCP tool runs
 the same code in process. Session start refreshes managed files that are behind the vault (except
-an update `sync` would flag for a tier change, added skills or widened tools, which the catalog
-lists as needing review) and may promote agents (see [hook session-start](#hook-session-start) and `promotion` below); nothing else
+an update `sync` would flag for a tier change, added skills or widened tools, which session start
+reports as needing review) and may promote agents (see [hook session-start](#hook-session-start) and `promotion` below); nothing else
 is generated automatically.
 
 ```
@@ -612,7 +620,7 @@ check fails.
 [ok] vault: stats: 12 skill(s), 15 published revision(s), 34 outcome(s), 1 deprecated
 [ok] Claude Code: configured, up to date
 [warn] OpenCode: differs from what `skillvolution setup --client opencode` would write: …
-[warn] OpenCode skill: rerun setup to update the evolution skill (installed v7, current v14)
+[warn] OpenCode skill: rerun setup to update the evolution skill (installed v7, current v15)
 [fail] Devin CLI binary: configured binary /old/path/skillvolution does not exist; rerun setup
 [warn] OpenCode version: changed since setup (was 1.4.0); `doctor --fix` records it, rerun setup to refresh the client's files
 [warn] agents: promotion: candidates for a per-user install: reviewer
@@ -702,7 +710,7 @@ Agent checks (warn-only, except the promotion fix above) run over managed agent 
 project agent directories, and print nothing when there are none: files edited by hand
 (use `agents import` then `publish`; for the built-ins `sv-high`, `sv-mid`, `sv-low`, delete the file and re-run `skillvolution agents add <id>`), files older than the vault's current version or the
 built-in version (`agents sync --apply`), agents missing from the vault, files with no `model`
-for their tier, and one `agents: catalog` line estimating the description tokens per client.
+for their tier.
 The vault is only read, never migrated, for these checks.
 
 ## update

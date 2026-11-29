@@ -62,11 +62,11 @@ Every client gets the four managed skills (`evolution`, `skill-evaluation`,
 | Client | Files and entries | Review reminder | Notes |
 |---|---|---|---|
 | Claude Code | `SessionStart`/`UserPromptSubmit`/`Stop` hooks and `permissions.allow` (`Agent`, `Task`, `mcp__skillvolution`) in `settings.json`; MCP registered via `claude mcp add-json --scope user` (skipped when an identical registration already exists) | `hook stop` scans the session transcript for file edits (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`), `get_skill` loads, or a delegation to a managed vault agent (Claude Code `Agent`/`Task`, OpenCode `task` (1.x) / `subagent` (2.x); not `sv-*`; the generated file must carry the skillvolution marker) after the last successful review call. It returns `additionalContext` JSON, which makes Claude continue the turn | Blocking verified live (Claude Code 2.1.283). The prompt hook adds suggestions as `additionalContext`. If `claude` isn't on `PATH`, setup prints the `mcp add-json` command for you to run |
-| OpenCode | `mcp.skillvolution` entry and `permission` allows (`task`, each `skillvolution_*` tool) in `opencode.json`/`opencode.jsonc`, `AGENTS.md` marker block, `plugins/skillvolution.js` | The plugin injects the catalog and the skills matching each user message into the system prompt. When a turn that edited files, loaded a skill, or delegated to a managed vault agent goes idle without a review, it adds a reminder to later turns' system prompts | Never blocks a turn and spends no extra model turn. Suggestions come from `hook prompt` via the `chat.message` hook (1.x) or `session.hook("prompt")` (2.x) |
+| OpenCode | `mcp.skillvolution` entry and `permission` allows (`task`, each `skillvolution_*` tool) in `opencode.json`/`opencode.jsonc`, `AGENTS.md` marker block, `plugins/skillvolution.js` | The plugin injects a short session-start note and the skills matching each user message into the system prompt. When a turn that edited files, loaded a skill, or delegated to a managed vault agent goes idle without a review, it adds a reminder to later turns' system prompts | Never blocks a turn and spends no extra model turn. Suggestions come from `hook prompt` via the `chat.message` hook (1.x) or `session.hook("prompt")` (2.x) |
 | Devin CLI | `mcp_config.json` server entry, `config.json` (`permissions.allow`: `run_subagent`, `read_subagent`, `mcp__skillvolution__*`, plus `SessionStart`/`UserPromptSubmit`/`PostToolUse`/`Stop`/`SessionEnd`/`PermissionRequest` hooks), `AGENTS.md` marker block | `hook tool-use`/`hook stop --client devin` keep per-session worked/reviewed flags. A stop after unreviewed work prints `{"decision":"block"}` | `UserPromptSubmit` suggestions follow Devin's docs but are not verified live. `hook approve` auto-approves `run_subagent`/`read_subagent` and every `mcp__skillvolution__*` tool, including `publish_skill` (see [Safety and limitations](#safety-and-limitations)) |
 | Codex CLI | `[mcp_servers.skillvolution]` in `config.toml`, `hooks.json` (SessionStart, UserPromptSubmit, PostToolUse on `apply_patch` and `mcp__skillvolution__*`, Stop, SessionEnd, PermissionRequest on `mcp__skillvolution__*`), `AGENTS.md` | Same flag tracking as Devin; `{"decision":"block"}` on Stop | `UserPromptSubmit` adds the suggestions. A project-mode `.codex/config.toml` loads only after you trust the project in Codex. Your `approval_policy` decides whether tools run without prompting |
 | Gemini CLI | `mcpServers.skillvolution` (with `trust: true` unless already set) and `SessionStart`/`BeforeAgent`/`AfterTool`/`AfterAgent`/`SessionEnd` hooks in `settings.json`, `GEMINI.md` marker block | Same flag tracking. AfterAgent, Gemini's Stop, prints `{"decision":"deny"}` | `BeforeAgent` appends the suggestions to that turn's prompt. MCP tools are named `mcp_skillvolution_*`. `trust` is the documented way to skip tool-confirmation prompts for one server |
-| Cursor | `mcpServers.skillvolution` in `mcp.json`, `hooks.json` (sessionStart, postToolUse on `Write` and `MCP:skillvolution_.*`, stop, sessionEnd), `permissions.allow` `Mcp(skillvolution:*)` in `cli-config.json` | Same flag tracking; `stop` prints `{"followup_message": ...}` | Cursor has no global rules file, so globally the skills and the SessionStart catalog are the only trigger. Project setups also write `.cursor/rules/skillvolution.mdc`. No per-prompt suggestions: Cursor's `beforeSubmitPrompt` can only allow or block a prompt |
+| Cursor | `mcpServers.skillvolution` in `mcp.json`, `hooks.json` (sessionStart, postToolUse on `Write` and `MCP:skillvolution_.*`, stop, sessionEnd), `permissions.allow` `Mcp(skillvolution:*)` in `cli-config.json` | Same flag tracking; `stop` prints `{"followup_message": ...}` | Cursor has no global rules file, so globally the skills and the full SessionStart catalog are the only trigger. Project setups also write `.cursor/rules/skillvolution.mdc`. No per-prompt suggestions: Cursor's `beforeSubmitPrompt` can only allow or block a prompt |
 
 </details>
 
@@ -146,10 +146,9 @@ turns them into subagent files for Claude Code and OpenCode, either from the CLI
   `.git/info/exclude` (the common git directory in a worktree), whether `install_agent` or
   `agents add|sync` wrote them; `agents remove` takes the line back out.
 - **At session start** (Claude Code and OpenCode, top-level sessions only):
-  - the catalog lists the installed agents, then the vault agents not installed yet;
   - managed files behind the vault are refreshed, except hand-edited ones and updates that
-    widen tools, add skills, or change the tier, which the catalog lists as needing review
-    and which wait for `agents sync --apply`;
+    widen tools, add skills, or change the tier, which session start reports as needing
+    review and which wait for `agents sync --apply`;
   - once a day, an agent used in most of your projects is promoted to a per-user install,
     and its unedited project copies are retired. `agents promotion` shows and sets the
     thresholds (default: 30 days, 75% of active projects, more than 5 projects, 3
@@ -264,8 +263,8 @@ versions, and models.
 - leftover project-level installs;
 - managed agent files (warn-only, nothing when there are none): edited by hand, outdated,
   missing from the vault (or deprecated, or a skill rather than an agent), the same id at
-  project and user level, no model for a tier, unavailable `skills:`, and a catalog size
-  estimate. `--fix` doesn't regenerate them: run `skillvolution agents sync --apply`;
+  project and user level, no model for a tier, and unavailable `skills:`. `--fix` doesn't
+  regenerate them: run `skillvolution agents sync --apply`;
 - agents that pass the promotion thresholds, which `--fix` installs per user.
 
 It exits 0 when nothing fails; warnings don't count as failures.
@@ -342,7 +341,7 @@ than a weak match.
   multiplier = 1 + net / (|net| + 2)        # always in (0, 2); not_applicable doesn't count
   ```
 
-- The session catalog is the top 30 visible skills by `net`, then id.
+- The full session catalog (Cursor only) is the top 30 visible skills by `net`, then id.
 
 Agents are told to search with 2–5 English keywords (technology + action + symptom,
 plus the distinctive words of an error) even when the user writes in another language.
@@ -381,8 +380,8 @@ skillvolution doctor                              # anything still stale? doctor
 - **Coming from v0.6.x.** After upgrading, rerun `setup` (or `doctor --fix`): the MCP entries
   gain `--client`, which the agent tools need, and the new `agent-evaluation` skill is
   installed alongside `evolution` v14. Until then, the OpenCode plugin file that an older
-  Skillvolution installed calls the hooks without `--client opencode`, so its catalog gets
-  Claude Code's agents block and its events are recorded as Claude Code's. (The plugin file
+  Skillvolution installed calls the hooks without `--client opencode`, so its events are
+  recorded as Claude Code's. (The plugin file
   from Skillvolution v0.6.0 or earlier loads only in OpenCode 1.x; the current one loads in
   both 1.x and 2.x.)
 - **Newer vaults.** A vault written by a newer version refuses to open and asks you to
@@ -462,8 +461,9 @@ used.
 - **Project keys.** The key is the sanitized name of the enclosing git repository's root
   directory, so two unrelated repositories with the same directory name share project
   scope. Outside a git repository only global skills are visible.
-- **Live verification.** Only Claude Code's catalog injection and blocking review
-  reminder have been verified against a live client. Tests exercise the prompt-time
+- **Live verification.** Only Claude Code's session-start injection and blocking review
+  reminder have been verified against a live client. The lean session start has not been
+  checked live yet. Tests exercise the prompt-time
   suggestions for every client, but none has been verified firing in a real client.
   Devin CLI, Codex CLI, Gemini CLI, Cursor, and the OpenCode plugin produce the
   documented payloads in tests, but their hooks have not been verified end to end inside
@@ -530,8 +530,9 @@ drops the flags.
 2.x runs `setup`, which gets the same behavior from `session.hook`, `tool.hook`, and
 `event.subscribe`. It does four things:
 
-- **Catalog.** It runs `hook session-start` to inject the skill catalog into the system
-  prompt once per session, retrying on the next turn if the load failed.
+- **Session start.** It runs `hook session-start` to inject the lean session-start note
+  (the skill count and the use-the-vault instruction, plus the agent notices) into the
+  system prompt once per session, retrying on the next turn if the load failed.
 - **Suggestions.** It runs `hook prompt` on each new top-level user message and adds the
   matching skills to that turn's system prompt. Subagent sessions get none.
 - **Work tracking.** It tracks file-edit tools (`edit`, `write`, `multiedit`, `patch`,
