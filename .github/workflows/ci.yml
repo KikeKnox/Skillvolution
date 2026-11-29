@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # Every branch, so work is tested before it is merged into main. Tags are left out:
+  # a tag's release runs this workflow through `workflow_call` below.
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   # Lets `dist`'s release plan run this workflow before building release artifacts
   # (see `plan-jobs` in dist-workspace.toml), so a tag can't release untested code.
@@ -13,8 +15,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
-      - name: Check install.sh with shellcheck
-        run: shellcheck install.sh
+      - name: Check shell scripts with shellcheck
+        run: shellcheck install.sh scripts/release.sh
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
