@@ -1115,7 +1115,7 @@ fn lean_session_start_has_the_count_but_lists_no_skills() {
     for client in ["claude-code", "codex", "devin", "gemini", "opencode"] {
         let context = session_context(client, &[]);
         assert!(
-            context.contains("1 published skills visible to this project"),
+            context.contains("1 published skill visible to this project"),
             "{client}: {context}"
         );
         assert!(!context.contains("rust-tests"), "{client}: {context}");

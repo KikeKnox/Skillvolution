@@ -656,6 +656,7 @@ pub fn session_start_recorded(
 fn lean_session_start(visible: i64, delegates: bool, notices: Option<&str>) -> String {
     let skills = match visible {
         0 => "no published skills are visible to this project yet".to_owned(),
+        1 => "1 published skill visible to this project".to_owned(),
         n => format!("{n} published skills visible to this project"),
     };
     let mut text = format!(
