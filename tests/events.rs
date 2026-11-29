@@ -225,6 +225,16 @@ fn cli_search_publish_and_rejection_record_events() {
 }
 
 #[test]
+fn a_full_catalog_session_start_records_lean_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_with_skill(dir.path());
+    let start = hook_cmd(&db, &["session-start", "--client", "cursor"], "");
+    assert!(start.status.success());
+    let start = only(events(&db, Some("session_start")));
+    assert_eq!(start.data, json!({"catalog": 1, "lean": false}));
+}
+
+#[test]
 fn hooks_record_session_start_and_suggest_with_the_stored_client_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_with_skill(dir.path());
@@ -244,7 +254,7 @@ fn hooks_record_session_start_and_suggest_with_the_stored_client_version() {
     assert_eq!(start.client.as_deref(), Some("codex"));
     assert_eq!(start.client_version.as_deref(), Some("0.9.1"));
     assert_eq!(start.project.as_deref(), Some("proj"));
-    assert_eq!(start.data, json!({"catalog": 1}));
+    assert_eq!(start.data, json!({"catalog": 1, "lean": true}));
 
     let prompt = json!({"session_id": "s-7",
         "prompt": "sqlite database locked concurrent writers zebra-unique-word"})

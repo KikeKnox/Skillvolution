@@ -5,15 +5,11 @@
 
 use crate::{
     agents::{self, AgentChange, InstallOptions, Refresh, Target},
-    skill_file,
     vault::{Candidate, Event, Vault},
 };
 use anyhow::{Error, Result};
 use serde_json::json;
-use std::{collections::BTreeMap, fmt::Write as _, path::Path};
-
-/// Most agents the catalog block lists.
-const AGENT_CATALOG_LIMIT: usize = 15;
+use std::{fmt::Write as _, path::Path};
 
 /// Records the `agent_*` events of `changes` at `scope`, with the project only for a
 /// project install.
@@ -127,141 +123,15 @@ pub fn promote(
     promoted
 }
 
-/// Where an agent is installed for one client: the marker version of its local
-/// (project) and global (per-user) copy.
-#[derive(Default)]
-struct Installed {
-    local: Option<i64>,
-    global: Option<i64>,
-    /// The description in the first copy found, for an agent the vault no longer has.
-    description: Option<String>,
-}
-
-/// The start of a catalog line: `- id vN (tier)`.
-fn agent_line(id: &str, version: Option<i64>, tier: Option<&str>) -> String {
-    let mut line = format!("- {id}");
-    if let Some(version) = version {
-        write!(line, " v{version}").unwrap();
-    }
-    if let Some(tier) = tier {
-        write!(line, " ({tier})").unwrap();
-    }
-    line
-}
-
-/// The catalog block for a session of `target`: the Skillvolution agents installed for it
-/// (local and global, with versions) and the vault agents visible from `project` that
-/// are not, at most `AGENT_CATALOG_LIMIT`, then one line naming `target`'s files that
-/// `refreshed` rewrote and one per agent whose update it held for review. Ids, versions,
-/// tiers and descriptions only, never bodies. `None` when there are no agents and nothing
-/// of `target`'s was refreshed or held.
-pub fn catalog_block(
+/// The upkeep notices for a session of `target`: one line naming `target`'s files that
+/// `refreshed` rewrote and one per agent whose update it held for review. `None` when
+/// there is nothing to say.
+pub fn upkeep_notices(
     vault: &Vault,
-    project: Option<&str>,
-    project_dir: Option<&Path>,
     target: Target,
     refreshed: &Refresh,
 ) -> Result<Option<String>> {
-    let mut installed: BTreeMap<String, Installed> = BTreeMap::new();
-    for (dir, level) in agents::session_levels(target, project_dir) {
-        for (path, state) in agents::managed_files(&dir) {
-            let Some(marker) = state.marker() else {
-                continue;
-            };
-            let entry = installed.entry(marker.id.clone()).or_default();
-            let slot = if level.is_some() {
-                &mut entry.local
-            } else {
-                &mut entry.global
-            };
-            *slot = Some(marker.version);
-            if entry.description.is_none() {
-                entry.description = std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| skill_file::parse(&text).description);
-            }
-        }
-    }
-    let page = vault.search_kind("", project, "agent", 100, 0)?;
-    let available: Vec<_> = page
-        .skills
-        .iter()
-        .filter(|agent| !installed.contains_key(&agent.id))
-        .collect();
-    let beyond_page = (page.total as usize).saturating_sub(page.skills.len());
-    let total = installed.len() + available.len() + beyond_page;
-    let mut lines = Vec::new();
-    for (id, copies) in &installed {
-        if lines.len() == AGENT_CATALOG_LIMIT {
-            break;
-        }
-        let (version, tier, description) = match agents::builtin(id) {
-            Some(builtin) => (
-                Some(builtin.version),
-                Some(builtin.meta.tier),
-                builtin.description,
-            ),
-            None => match vault.get(id, None, project) {
-                Ok(view) if view.kind == "agent" => (
-                    Some(view.version),
-                    view.meta.map(|meta| meta.tier),
-                    view.description,
-                ),
-                _ => (None, None, copies.description.clone().unwrap_or_default()),
-            },
-        };
-        let level = |name: &str, at: Option<i64>| {
-            at.map(|at| match version {
-                Some(v) if v == at => name.to_owned(),
-                _ => format!("{name} v{at}"),
-            })
-        };
-        let levels: Vec<String> = [level("local", copies.local), level("global", copies.global)]
-            .into_iter()
-            .flatten()
-            .collect();
-        let shown = version.or(copies.local).or(copies.global);
-        lines.push(format!(
-            "{} [installed: {}]: {description}",
-            agent_line(id, shown, tier.as_deref()),
-            levels.join(", ")
-        ));
-    }
-    for agent in available {
-        if lines.len() == AGENT_CATALOG_LIMIT {
-            break;
-        }
-        let tier = vault
-            .get(&agent.id, None, project)
-            .ok()
-            .and_then(|view| view.meta)
-            .map(|meta| meta.tier);
-        lines.push(format!(
-            "{} [not installed]: {}",
-            agent_line(&agent.id, Some(agent.version), tier.as_deref()),
-            agent.description
-        ));
-    }
     let mut text = String::new();
-    if !lines.is_empty() {
-        writeln!(
-            text,
-            "Skillvolution agents: before delegating to {}'s own agents, check these; delegate \
-             to an installed one by its id, or install one with install_agent (search_agents \
-             finds more).",
-            target.display_name()
-        )?;
-        for line in &lines {
-            writeln!(text, "{line}")?;
-        }
-        if total > lines.len() {
-            writeln!(
-                text,
-                "- ...and {} more; use search_agents",
-                total - lines.len()
-            )?;
-        }
-    }
     // Only this client's files: the others are not this session's concern.
     let updated: Vec<String> = refreshed
         .updated

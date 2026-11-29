@@ -316,7 +316,6 @@ fn hand_edits_are_detected_by_sync_remove_and_doctor() {
         doctor.contains("[warn] agents: Claude Code: sv-mid") && doctor.contains("edited by hand"),
         "{doctor}"
     );
-    assert!(doctor.contains("agents: catalog"), "{doctor}");
     assert!(
         doctor.contains("delete the file and re-run `skillvolution agents add sv-mid`")
             && !doctor.contains("agents import"),

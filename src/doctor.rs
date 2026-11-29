@@ -217,7 +217,6 @@ fn agent_checks(db: &Path) -> Vec<Check> {
     let key = cwd.as_deref().and_then(crate::project::detect);
     let conn = current_schema_conn(db);
     let (mut checks, mut seen) = (Vec::new(), Vec::new());
-    let mut catalog = Vec::new();
     for target in Target::all() {
         let name = format!("agents: {}", target.display_name());
         let mut no_model: Vec<(usize, String, Vec<String>)> = Vec::new();
@@ -229,7 +228,6 @@ fn agent_checks(db: &Path) -> Vec<Check> {
                 .as_deref()
                 .and_then(|d| target.dir(Some(d)).ok()),
         ];
-        let (mut count, mut tokens) = (0, 0);
         for (at, dir) in dirs.into_iter().enumerate() {
             let Some(dir) = dir else { continue };
             if seen.contains(&dir) {
@@ -239,8 +237,6 @@ fn agent_checks(db: &Path) -> Vec<Check> {
             for (path, state) in agents::managed_files(&dir) {
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 let file = crate::skill_file::parse(&text);
-                count += 1;
-                tokens += file.description.as_deref().map_or(0, str::len) / 4;
                 let (FileState::Managed(marker) | FileState::Edited(marker)) = &state else {
                     continue;
                 };
@@ -419,15 +415,6 @@ fn agent_checks(db: &Path) -> Vec<Check> {
                 ),
             ));
         }
-        if count > 0 {
-            catalog.push(format!(
-                "{}: {count} agent(s), ~{tokens} tokens",
-                target.token()
-            ));
-        }
-    }
-    if !catalog.is_empty() {
-        checks.push(Check::ok("agents: catalog", catalog.join("; ")));
     }
     checks
 }

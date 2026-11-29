@@ -1059,6 +1059,8 @@ fn run_hook_session_start(
         .arg(db)
         .arg("hook")
         .arg("session-start")
+        // Cursor gets the full catalog, which is what these tests inspect.
+        .args(["--client", "cursor"])
         .env_remove("CLAUDE_PROJECT_DIR")
         .current_dir(cwd);
     if let Some(project) = project {
@@ -1070,22 +1072,79 @@ fn run_hook_session_start(
     command.output().unwrap()
 }
 
-#[test]
-fn cli_hook_session_start_prints_the_catalog_as_additional_context() {
+/// The context `hook session-start --client <client>` printed for a vault holding one
+/// skill, `rust-tests`.
+fn session_context(client: &str, extra: &[&str]) -> String {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("skills.db");
     let mut vault = Vault::open(&db).unwrap();
     Draft::new("rust-tests").publish(&mut vault);
     drop(vault);
-    let output = run_hook_session_start(&db, None, dir.path(), &[]);
+    let output = support::cli()
+        .arg("--db")
+        .arg(&db)
+        .args(["hook", "session-start", "--client", client])
+        .args(extra)
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["hookSpecificOutput"]["hookEventName"], "SessionStart");
-    let context = json["hookSpecificOutput"]["additionalContext"]
+    json["hookSpecificOutput"]["additionalContext"]
         .as_str()
-        .unwrap();
-    assert!(context.contains("rust-tests"));
-    assert!(context.contains("tell the user in one line"));
+        .or_else(|| json["additional_context"].as_str())
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn cursor_session_start_prints_the_full_catalog() {
+    let context = session_context("cursor", &[]);
+    assert!(
+        context.contains("Published skills (1 visible):"),
+        "{context}"
+    );
+    assert!(context.contains("- rust-tests v1"), "{context}");
+    assert!(context.contains("tell the user in one line"), "{context}");
+    assert!(!context.contains("search_agents"), "{context}");
+}
+
+#[test]
+fn lean_session_start_has_the_count_but_lists_no_skills() {
+    for client in ["claude-code", "codex", "devin", "gemini", "opencode"] {
+        let context = session_context(client, &[]);
+        assert!(
+            context.contains("1 published skills visible to this project"),
+            "{client}: {context}"
+        );
+        assert!(!context.contains("rust-tests"), "{client}: {context}");
+        assert!(context.contains("search_skills"), "{client}: {context}");
+        assert!(
+            context.contains("`skill-acquisition` skill"),
+            "{client}: {context}"
+        );
+        assert!(context.len() < 1024, "{client}: {} bytes", context.len());
+    }
+}
+
+#[test]
+fn lean_session_start_mentions_search_agents_only_for_clients_with_subagents() {
+    for (client, extra, mentioned) in [
+        ("claude-code", &[][..], true),
+        ("opencode", &[][..], true),
+        ("claude-code", &["--subagent"][..], false),
+        ("codex", &[][..], false),
+        ("devin", &[][..], false),
+        ("gemini", &[][..], false),
+    ] {
+        let context = session_context(client, extra);
+        assert_eq!(
+            context.contains("search_agents"),
+            mentioned,
+            "{client} {extra:?}: {context}"
+        );
+    }
 }
 
 // --- CLI: hook prompt ---------------------------------------------------------

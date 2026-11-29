@@ -196,52 +196,41 @@ fn marker_version(path: &Path) -> String {
 }
 
 #[test]
-fn the_catalog_lists_installed_and_available_agents_without_bodies() {
+fn the_lean_start_points_to_search_agents_but_lists_no_agents() {
     let sandbox = Sandbox::new();
     sandbox.setup("claude-code,opencode");
     sandbox.publish("reviewer", "mid", "Use when a diff needs review", false);
     sandbox.publish("planner", "high", "Use when a task needs a plan", false);
     sandbox.ok(&["agents", "add", "reviewer"]);
 
-    let text = sandbox.session_start("claude-code");
-    assert!(
-        text.contains(
-            "Skillvolution agents: before delegating to Claude Code's own agents, check these; \
-             delegate to an installed one by its id, or install one with install_agent"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains("- reviewer v1 (mid) [installed: local]: Use when a diff needs review\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("- planner v1 (high) [not installed]: Use when a task needs a plan\n"),
-        "{text}"
-    );
-    assert!(!text.contains("Reviews diffs."), "never a body: {text}");
-    assert!(!text.contains("Agent files updated"), "{text}");
-
-    // The OpenCode plugin asks for OpenCode's agents.
-    let opencode = sandbox.session_start("opencode");
-    assert!(
-        opencode.contains("before delegating to OpenCode's own agents")
-            && opencode.contains("- reviewer v1 (mid) [installed: local]"),
-        "{opencode}"
-    );
-    // A client without subagents gets the skills catalog only.
-    let codex = sandbox.session_start("codex");
-    assert!(codex.contains("Skillvolution vault"), "{codex}");
-    assert!(!codex.contains("Skillvolution agents"), "{codex}");
+    // Claude Code and OpenCode have subagents: they are told to search for them.
+    for client in ["claude-code", "opencode"] {
+        let text = sandbox.session_start(client);
+        assert!(
+            text.contains("Before delegating work to a subagent, run `search_agents`"),
+            "{client}: {text}"
+        );
+        assert!(
+            !text.contains("reviewer") && !text.contains("planner"),
+            "{client}: no agent list: {text}"
+        );
+        assert!(!text.contains("Agent files updated"), "{client}: {text}");
+    }
+    // Clients without subagents never hear about them.
+    for client in ["codex", "devin", "gemini"] {
+        let text = sandbox.session_start(client);
+        assert!(text.contains("Skillvolution vault"), "{client}: {text}");
+        assert!(!text.contains("search_agents"), "{client}: {text}");
+    }
 }
 
 #[test]
-fn the_agents_block_is_omitted_when_there_are_no_agents() {
+fn a_start_without_agents_says_nothing_about_agent_files() {
     let sandbox = Sandbox::new();
     sandbox.setup("claude-code");
     let text = sandbox.session_start("claude-code");
     assert!(text.contains("Skillvolution vault"), "{text}");
-    assert!(!text.contains("agents"), "{text}");
+    assert!(!text.contains("Agent files"), "{text}");
 }
 
 #[test]
@@ -268,10 +257,7 @@ fn session_start_updates_stale_managed_files_but_never_edited_ones() {
         text.contains("Agent files updated to the vault's current version: reviewer v2 (local).\n"),
         "{text}"
     );
-    assert!(
-        text.contains("- planner v2 (high) [installed: local v1]"),
-        "{text}"
-    );
+    assert!(!text.contains("planner"), "no agent list: {text}");
     let updates = sandbox.events("agent_update");
     assert_eq!(updates.len(), 1, "only the managed file");
     assert_eq!(updates[0].subject.as_deref(), Some("reviewer"));
@@ -331,7 +317,7 @@ fn session_start_holds_an_update_sync_would_flag_and_applies_a_plain_one() {
 }
 
 #[test]
-fn a_subagent_session_gets_no_agents_block_and_runs_no_upkeep() {
+fn a_subagent_session_is_not_told_to_delegate_and_runs_no_upkeep() {
     let sandbox = Sandbox::new();
     sandbox.setup("opencode");
     sandbox.publish("reviewer", "mid", "Use when a diff needs review", false);
@@ -355,13 +341,13 @@ fn a_subagent_session_gets_no_agents_block_and_runs_no_upkeep() {
         .as_str()
         .unwrap();
     assert!(text.contains("Skillvolution vault"), "{text}");
-    assert!(!text.contains("Skillvolution agents"), "{text}");
+    assert!(!text.contains("search_agents"), "{text}");
     assert!(!text.contains("install_agent"), "{text}");
     assert_eq!(read(&path), stale, "no upkeep");
     assert!(sandbox.events("agent_update").is_empty());
     // The top-level session does both.
     let text = sandbox.session_start("opencode");
-    assert!(text.contains("Skillvolution agents"), "{text}");
+    assert!(text.contains("search_agents"), "{text}");
     assert_eq!(marker_version(&path), "v2");
 }
 

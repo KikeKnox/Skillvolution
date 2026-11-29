@@ -62,6 +62,14 @@ impl ClientKind {
         self.spec().display_name
     }
 
+    /// Whether the client gets skill suggestions with each prompt (`hook prompt`), so its
+    /// session start can stay lean. OpenCode has no hook commands: its plugin calls
+    /// `hook prompt` itself on every message.
+    pub fn suggests_per_prompt(self) -> bool {
+        let hooked = |commands: &HookCommands| commands.event(HookCommand::Prompt).is_some();
+        self == Self::OpenCode || self.spec().hooks.commands.as_ref().is_some_and(hooked)
+    }
+
     /// Every client that supports subagents, in registry order.
     pub fn with_agents() -> impl Iterator<Item = ClientKind> {
         Self::ALL
@@ -342,6 +350,18 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_cursor_lacks_per_prompt_suggestions() {
+        for kind in ClientKind::ALL {
+            assert_eq!(
+                kind.suggests_per_prompt(),
+                kind != ClientKind::Cursor,
+                "{}",
+                kind.token()
+            );
         }
     }
 

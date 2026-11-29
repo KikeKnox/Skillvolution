@@ -137,8 +137,9 @@ impl clap::ValueEnum for HookClient {
 
 #[derive(Subcommand)]
 pub(crate) enum HookEvent {
-    /// Print the skill catalog (and, for clients with subagents, the agents block) as
-    /// session context, after updating stale managed agent files, retiring project copies
+    /// Print the session context: a short pointer to the vault for clients that get
+    /// suggestions with each prompt (plus agent upkeep notices), or the skill catalog for
+    /// the rest. Runs after updating stale managed agent files, retiring project copies
     /// of promoted agents and, once a day, promoting heavily used agents to per-user.
     SessionStart {
         /// Project key for project-scoped skills.

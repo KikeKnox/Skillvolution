@@ -600,12 +600,13 @@ pub fn session_start(vault: &Vault, project: Option<&str>) -> Result<String> {
 }
 
 /// `session_start` for the `client` that emitted it, after the session-start agent
-/// upkeep for `project_dir` (`agent_session::upkeep`): with the agents block when the
-/// client has subagents, and recording a `session_start` event (the catalog size). An
-/// upkeep or agents-block failure is reported like a hook error and the skills catalog
-/// is still returned. A `subagent` session (one a vault agent may be running in) gets
-/// the skills catalog only: no agents block, which would invite it to delegate, and no
-/// upkeep, which its parent session already ran.
+/// upkeep for `project_dir` (`agent_session::upkeep`), recording a `session_start` event
+/// (the visible skills and whether the output was lean). A client that gets suggestions
+/// with each prompt (`ClientKind::suggests_per_prompt`) gets the lean form (see
+/// `lean_session_start`); the rest get the full skills catalog. An upkeep failure is
+/// reported like a hook error and the context is still returned. A `subagent` session
+/// (one a vault agent may be running in) gets no agent lines, which would invite it to
+/// delegate, and no upkeep, which its parent session already ran.
 pub fn session_start_recorded(
     vault: &Vault,
     project: Option<&str>,
@@ -620,21 +621,60 @@ pub fn session_start_recorded(
     } else {
         agent_session::upkeep(vault, project, project_dir, &mut report)
     };
-    let (mut text, visible) = catalog(vault, project)?;
-    if let Some(target) = Target::from_kind(client).filter(|_| !subagent) {
-        match agent_session::catalog_block(vault, project, project_dir, target, &refreshed) {
-            Ok(Some(block)) => text.push_str(&block),
-            Ok(None) => {}
-            Err(error) => report(error),
-        }
-    }
+    let lean = client.suggests_per_prompt();
+    let (text, visible) = if lean {
+        let visible = vault.search("", project, 1, 0)?.total;
+        let target = Target::from_kind(client).filter(|_| !subagent);
+        let notices = match target {
+            Some(target) => agent_session::upkeep_notices(vault, target, &refreshed)
+                .unwrap_or_else(|error| {
+                    report(error);
+                    None
+                }),
+            None => None,
+        };
+        (
+            lean_session_start(visible, target.is_some(), notices.as_deref()),
+            visible,
+        )
+    } else {
+        catalog(vault, project)?
+    };
     vault.log_event(
         Event::new("session_start")
             .client(Some(client))
             .project(project)
-            .data(json!({"catalog": visible})),
+            .data(json!({"catalog": visible, "lean": lean})),
     );
     Ok(text)
+}
+
+/// The lean session context: a pointer to the vault instead of its skills, which the
+/// prompt hook suggests per request. Mentions `search_agents` when `delegates` (the
+/// client has subagents and this is not a subagent session), then the agent upkeep
+/// `notices`.
+fn lean_session_start(visible: i64, delegates: bool, notices: Option<&str>) -> String {
+    let skills = match visible {
+        0 => "no published skills are visible to this project yet".to_owned(),
+        n => format!("{n} published skills visible to this project"),
+    };
+    let mut text = format!(
+        "Skillvolution vault (shared procedural memory; {skills}). Before any non-trivial \
+         task, follow step 1 of the `evolution` skill: skills matching each request are \
+         suggested with it; otherwise run `search_skills` with 2-5 English keywords. Then \
+         tell the user in one line which vault skill you are applying (id and version) or \
+         that none matched. When you realize mid-task that you lack the know-how, follow \
+         the `skill-acquisition` skill."
+    );
+    if delegates {
+        text.push_str(
+            " Before delegating work to a subagent, run `search_agents` and install a match \
+             with `install_agent`.",
+        );
+    }
+    text.push('\n');
+    text.extend(notices);
+    text
 }
 
 /// Reports a failure that must not fail the hook: on stderr and as a `hook_error` event

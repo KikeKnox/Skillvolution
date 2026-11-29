@@ -32,11 +32,11 @@ pub use plan::{
 pub use render::render;
 pub use resolve::{Agent, builtin, builtin_source, resolve};
 pub(crate) use resolve::{canonical, same_dir};
+pub(crate) use sync::left_behind_note;
 pub use sync::{
     AgentChange, Refresh, log_agent_events, refresh_outdated, retire_project_copies, sync,
     sync_with_changes,
 };
-pub(crate) use sync::{left_behind_note, session_levels};
 
 pub const BUILTINS: [(&str, &str); 3] = [
     (
