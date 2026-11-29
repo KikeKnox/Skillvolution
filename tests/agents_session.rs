@@ -569,21 +569,14 @@ fn promotion_thresholds_are_configurable() {
     sandbox.usage("reviewer", 3, 2);
     let defaults = sandbox.ok(&["agents", "promotion"]);
     assert!(
-        defaults.contains(
-            "Promotion thresholds: window 30d, min share 75%, min projects 6, min delegations 3"
-        ),
+        defaults.contains("Promotion thresholds: min share 75%, min projects 6, min delegations 3"),
         "{defaults}"
     );
-    assert!(
-        defaults.contains("Active projects in the window: 3."),
-        "{defaults}"
-    );
+    assert!(defaults.contains("Active projects: 3."), "{defaults}");
     assert!(defaults.contains("Candidates: none."), "{defaults}");
     let changed = sandbox.ok(&[
         "agents",
         "promotion",
-        "--window",
-        "14d",
         "--min-projects",
         "3",
         "--min-delegations",
@@ -594,7 +587,7 @@ fn promotion_thresholds_are_configurable() {
         "{changed}"
     );
     assert!(
-        changed.contains("window 14d, min share 75%, min projects 3, min delegations 2"),
+        changed.contains("min share 75%, min projects 3, min delegations 2"),
         "{changed}"
     );
     assert!(

@@ -382,11 +382,11 @@ step best effort and never failing the hook):
 2. Project copies of agents that were already promoted are retired when they are managed, unedited
    and the per-user copy exists.
 3. At most once a UTC day (`vault_meta`), global-scope agents that pass the promotion thresholds
-   are installed per user for every client set up per user (event `agent_promote`). Within a
-   window (default 30 days) an agent must have been delegated to after its install in at least 75%
-   of the active projects (any event in the window), in more than 5 projects, with a mean of 3
-   delegations per using project; `agents promotion` shows and overrides these. Project-scope
-   agents never promote. `doctor` lists the candidates and promotes them only with `--fix`.
+   are installed per user for every client set up per user (event `agent_promote`). An agent must
+   have been delegated to after its install in at least 75% of the active projects (any event
+   still kept), in more than 5 projects, with a mean of 3 delegations per using project. There is
+   no time window of its own: the evaluation reads every event kept (180 days). `agents promotion`
+   shows and overrides these. Project-scope agents never promote. `doctor` lists the candidates and promotes them only with `--fix`.
 4. The session-start note for a top-level session asks the agent to run `search_agents` before
    delegating and to install a match with `install_agent`. It lists no agents, installed or vault.
 

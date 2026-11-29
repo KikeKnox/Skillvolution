@@ -2,14 +2,15 @@
 //! defaults, overridable in `vault_meta` with `agents promotion`), the pure evaluation
 //! over usage events, and the agents already promoted.
 //!
-//! An agent is a candidate when, within the window, it was used in at least `min_share`
-//! percent of the active projects (projects with any event in the window), in at least
-//! `min_projects` distinct projects, with a mean of at least `min_delegations`
-//! delegations per using project. In a project with an `agent_install` record of that
+//! An agent is a candidate when it was used in at least `min_share` percent of the active
+//! projects (projects with any event still kept), in at least `min_projects` distinct
+//! projects, with a mean of at least `min_delegations` delegations per using project.
+//! There is no time window of its own: the evaluation reads every event the vault keeps
+//! (the event retention bounds it). In a project with an `agent_install` record of that
 //! agent, only the delegations after its first install record count; in a project with
-//! none (its install predates the events, or the record was pruned) every delegation in
-//! the window counts, since a client cannot delegate to a file that does not exist. A
-//! project "uses" an agent when at least one of its delegations counts.
+//! none (its install predates the events, or the record was pruned) every delegation
+//! counts, since a client cannot delegate to a file that does not exist. A project "uses"
+//! an agent when at least one of its delegations counts.
 
 use super::Vault;
 use anyhow::{Result, ensure};
@@ -17,7 +18,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const WINDOW_KEY: &str = "promotion_window_days";
 const SHARE_KEY: &str = "promotion_min_share";
 const PROJECTS_KEY: &str = "promotion_min_projects";
 const DELEGATIONS_KEY: &str = "promotion_min_delegations";
@@ -26,13 +26,9 @@ const PROMOTED_KEY: &str = "agents_promoted";
 /// The UTC day of the last automatic evaluation.
 const EVALUATED_KEY: &str = "agents_promotion_on";
 
-/// Longest window accepted: events are kept 180 days.
-pub const MAX_WINDOW_DAYS: i64 = 180;
-
 /// The promotion thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PromotionSettings {
-    pub window_days: i64,
     /// Percent of the active projects that must use the agent.
     pub min_share: i64,
     pub min_projects: i64,
@@ -43,7 +39,6 @@ pub struct PromotionSettings {
 impl Default for PromotionSettings {
     fn default() -> Self {
         Self {
-            window_days: 30,
             min_share: 75,
             min_projects: 6,
             min_delegations: 3,
@@ -53,10 +48,6 @@ impl Default for PromotionSettings {
 
 impl PromotionSettings {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            (1..=MAX_WINDOW_DAYS).contains(&self.window_days),
-            "the window must be 1 to {MAX_WINDOW_DAYS} days (events are kept {MAX_WINDOW_DAYS} days)"
-        );
         ensure!(
             (1..=100).contains(&self.min_share),
             "--min-share must be a percentage from 1 to 100"
@@ -87,7 +78,7 @@ pub struct Candidate {
     pub id: String,
     /// Projects that delegated to it after installing it.
     pub projects: usize,
-    /// Active projects in the window.
+    /// Active projects: those with any event still kept.
     pub active: usize,
     /// Delegations counted over those projects.
     pub delegations: usize,
@@ -110,30 +101,23 @@ impl Candidate {
     }
 }
 
-/// The evaluation: active projects in the window and the agents that pass.
+/// The evaluation: the active projects and the agents that pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evaluation {
     pub active: usize,
     pub candidates: Vec<Candidate>,
 }
 
-/// Evaluates `rows` against `settings`: `since` is the window's UTC start, `eligible`
-/// says which agent ids may be promoted (global-scope vault agents not promoted yet).
-/// `agent_install` rows count whenever they happened; every other row only within the
-/// window. A delegation counts when it follows the project's first install record of the
-/// agent, or when the project has none. Candidates are sorted by id.
+/// Evaluates `rows` against `settings`: `eligible` says which agent ids may be promoted
+/// (global-scope vault agents not promoted yet). Any row makes its project active. A
+/// delegation counts when it follows the project's first install record of the agent, or
+/// when the project has none. Candidates are sorted by id.
 pub fn evaluate(
     rows: &[UsageRow],
-    since: &str,
     settings: &PromotionSettings,
     eligible: &dyn Fn(&str) -> bool,
 ) -> Evaluation {
-    let in_window = |row: &UsageRow| row.at.as_str() >= since;
-    let active: BTreeSet<&str> = rows
-        .iter()
-        .filter(|row| in_window(row))
-        .map(|row| row.project.as_str())
-        .collect();
+    let active: BTreeSet<&str> = rows.iter().map(|row| row.project.as_str()).collect();
     // The first install of each agent in each project, as (at, id) so ties keep order.
     let mut installs: HashMap<(&str, &str), (&str, i64)> = HashMap::new();
     for row in rows.iter().filter(|row| row.kind == "agent_install") {
@@ -149,10 +133,7 @@ pub fn evaluate(
     }
     // agent -> project -> delegations after that project's install
     let mut usage: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
-    for row in rows
-        .iter()
-        .filter(|row| row.kind == "delegation" && in_window(row))
-    {
+    for row in rows.iter().filter(|row| row.kind == "delegation") {
         let Some(agent) = row.subject.as_deref().filter(|id| eligible(id)) else {
             continue;
         };
@@ -224,7 +205,6 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
 pub fn promotion_settings(conn: &Connection) -> Result<PromotionSettings> {
     let mut settings = PromotionSettings::default();
     for (key, field) in [
-        (WINDOW_KEY, &mut settings.window_days),
         (SHARE_KEY, &mut settings.min_share),
         (PROJECTS_KEY, &mut settings.min_projects),
         (DELEGATIONS_KEY, &mut settings.min_delegations),
@@ -250,30 +230,25 @@ pub fn promoted_agents(conn: &Connection) -> Result<Vec<String>> {
 pub fn promotion_status(conn: &Connection) -> Result<PromotionStatus> {
     let settings = promotion_settings(conn)?;
     let promoted = promoted_agents(conn)?;
-    let since: String = conn.query_row(
-        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)",
-        [format!("-{} days", settings.window_days)],
-        |row| row.get(0),
-    )?;
     let global_agents: BTreeSet<String> = conn
         .prepare(
             "SELECT id FROM current_skills WHERE kind = 'agent' AND scope IS NULL AND deprecated = 0",
         )?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    // Installs whenever they happened; delegations from vault agents and one row per
-    // active project within the window.
+    // Every event still kept: installs, delegations from vault agents and one row per
+    // active project.
     let rows: Vec<UsageRow> = conn
         .prepare(
             "SELECT id, at, kind, project, subject FROM events
              WHERE project IS NOT NULL AND (
                  (kind = 'agent_install' AND subject IS NOT NULL)
-                 OR (at >= ?1 AND kind = 'delegation' AND subject IS NOT NULL
+                 OR (kind = 'delegation' AND subject IS NOT NULL
                      AND json_extract(data, '$.source') = 'vault')
                  OR id IN (SELECT MIN(id) FROM events
-                           WHERE at >= ?1 AND project IS NOT NULL GROUP BY project))",
+                           WHERE project IS NOT NULL GROUP BY project))",
         )?
-        .query_map([&since], |row| {
+        .query_map([], |row| {
             Ok(UsageRow {
                 id: row.get(0)?,
                 at: row.get(1)?,
@@ -286,7 +261,7 @@ pub fn promotion_status(conn: &Connection) -> Result<PromotionStatus> {
     let eligible = |id: &str| {
         global_agents.contains(id) && promoted.binary_search_by(|p| p.as_str().cmp(id)).is_err()
     };
-    let evaluation = evaluate(&rows, &since, &settings, &eligible);
+    let evaluation = evaluate(&rows, &settings, &eligible);
     Ok(PromotionStatus {
         settings,
         active: evaluation.active,
@@ -304,7 +279,6 @@ impl Vault {
     pub fn set_promotion_settings(&self, settings: &PromotionSettings) -> Result<()> {
         settings.validate()?;
         for (key, value) in [
-            (WINDOW_KEY, settings.window_days),
             (SHARE_KEY, settings.min_share),
             (PROJECTS_KEY, settings.min_projects),
             (DELEGATIONS_KEY, settings.min_delegations),
@@ -374,8 +348,6 @@ impl Vault {
 mod tests {
     use super::*;
 
-    const SINCE: &str = "2026-11-01T00:00:00Z";
-
     fn row(id: i64, at: &str, kind: &str, project: &str, subject: Option<&str>) -> UsageRow {
         UsageRow {
             id,
@@ -427,7 +399,7 @@ mod tests {
     }
 
     fn ids(rows: &[UsageRow]) -> Vec<String> {
-        evaluate(rows, SINCE, &PromotionSettings::default(), &|_| true)
+        evaluate(rows, &PromotionSettings::default(), &|_| true)
             .candidates
             .into_iter()
             .map(|c| c.id)
@@ -490,25 +462,20 @@ mod tests {
     }
 
     #[test]
-    fn a_project_without_an_install_record_counts_every_delegation_in_the_window() {
+    fn a_project_without_an_install_record_counts_every_delegation() {
         // No install record at all (installed before v0.7, or the record was pruned).
         let mut rows = usage(6, 3, 0);
         rows.retain(|r| r.kind != "agent_install");
         assert_eq!(ids(&rows), ["reviewer"]);
-        // One project without a record, its delegations early in the window.
+        // One project without a record, its delegations long ago.
         let mut rows = usage(6, 3, 0);
         rows.retain(|r| !(r.kind == "agent_install" && r.project == "p0"));
         for r in rows.iter_mut().filter(|r| r.project == "p0") {
-            r.at = "2026-11-01T00:00:00Z".to_owned();
+            r.at = "2026-06-01T00:00:00Z".to_owned();
         }
-        let evaluation = evaluate(&rows, SINCE, &PromotionSettings::default(), &|_| true);
+        let evaluation = evaluate(&rows, &PromotionSettings::default(), &|_| true);
         assert_eq!(evaluation.candidates[0].projects, 6);
         assert_eq!(evaluation.candidates[0].delegations, 18);
-        // Delegations before the window still do not count.
-        for r in rows.iter_mut().filter(|r| r.project == "p0") {
-            r.at = "2026-10-01T00:00:00Z".to_owned();
-        }
-        assert!(ids(&rows).is_empty(), "p0 no longer uses it");
     }
 
     #[test]
@@ -521,7 +488,7 @@ mod tests {
         {
             r.at = "2026-11-01T12:00:00Z".to_owned();
         }
-        let evaluation = evaluate(&rows, SINCE, &PromotionSettings::default(), &|_| true);
+        let evaluation = evaluate(&rows, &PromotionSettings::default(), &|_| true);
         assert!(evaluation.candidates.is_empty(), "only 5 projects count");
         assert_eq!(evaluation.active, 6, "p0 is still an active project");
         // A later install record does not move the first one.
@@ -537,35 +504,36 @@ mod tests {
     }
 
     #[test]
-    fn rows_outside_the_window_are_ignored_except_installs() {
+    fn old_rows_count_like_recent_ones() {
+        // No time window: whatever the vault still keeps counts, however old.
         let mut rows = usage(6, 3, 0);
-        for r in rows.iter_mut().filter(|r| r.kind == "agent_install") {
-            r.at = "2026-01-01T00:00:00Z".to_owned();
+        for r in rows.iter_mut() {
+            r.at = r.at.replacen("2026-11", "2026-06", 1);
         }
-        assert_eq!(ids(&rows), ["reviewer"], "an old install still counts");
-        let mut rows = usage(6, 3, 2);
+        assert_eq!(
+            ids(&rows),
+            ["reviewer"],
+            "old installs and delegations count"
+        );
+        let mut rows = usage(6, 3, 3);
         for r in rows.iter_mut().filter(|r| r.kind == "session_start") {
-            r.at = "2026-01-01T00:00:00Z".to_owned();
+            r.at = "2026-06-01T00:00:00Z".to_owned();
         }
-        let evaluation = evaluate(&rows, SINCE, &PromotionSettings::default(), &|_| true);
-        assert_eq!(evaluation.active, 6, "old activity is not activity");
+        let evaluation = evaluate(&rows, &PromotionSettings::default(), &|_| true);
+        assert_eq!(evaluation.active, 9, "old activity is still activity");
+        assert!(evaluation.candidates.is_empty(), "6 of 9 is below 75%");
     }
 
     #[test]
     fn ineligible_agents_never_pass() {
         let rows = usage(6, 3, 0);
-        let evaluation = evaluate(&rows, SINCE, &PromotionSettings::default(), &|_| false);
+        let evaluation = evaluate(&rows, &PromotionSettings::default(), &|_| false);
         assert!(evaluation.candidates.is_empty());
     }
 
     #[test]
     fn candidates_report_their_numbers() {
-        let evaluation = evaluate(
-            &usage(6, 4, 1),
-            SINCE,
-            &PromotionSettings::default(),
-            &|_| true,
-        );
+        let evaluation = evaluate(&usage(6, 4, 1), &PromotionSettings::default(), &|_| true);
         assert_eq!(
             evaluation.candidates,
             [Candidate {
@@ -590,7 +558,6 @@ mod tests {
             PromotionSettings::default()
         );
         let custom = PromotionSettings {
-            window_days: 14,
             min_share: 50,
             min_projects: 3,
             min_delegations: 2,
@@ -598,14 +565,6 @@ mod tests {
         vault.set_promotion_settings(&custom).unwrap();
         assert_eq!(vault.promotion_settings().unwrap(), custom);
         for bad in [
-            PromotionSettings {
-                window_days: 0,
-                ..custom
-            },
-            PromotionSettings {
-                window_days: 181,
-                ..custom
-            },
             PromotionSettings {
                 min_share: 101,
                 ..custom

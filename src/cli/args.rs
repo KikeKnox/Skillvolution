@@ -274,17 +274,14 @@ pub(crate) enum AgentsCommand {
         force: bool,
     },
     /// Show or change when a global-scope vault agent is promoted to a per-user install,
-    /// and list the current candidates and the agents already promoted. Within the
-    /// window, an agent is promoted when it was used (delegated to after its install in
-    /// that project) in at least --min-share percent of the active projects (those with
-    /// any Skillvolution event), in at least --min-projects projects, with a mean of at
-    /// least --min-delegations delegations per using project. Checked once a day at
-    /// session start, and by `doctor` (which promotes only with --fix). Without options,
-    /// shows the current values.
+    /// and list the current candidates and the agents already promoted. An agent is
+    /// promoted when it was used (delegated to after its install in that project) in at
+    /// least --min-share percent of the active projects (those with any Skillvolution
+    /// event still kept), in at least --min-projects projects, with a mean of at least
+    /// --min-delegations delegations per using project. There is no time window: every
+    /// event the vault keeps counts. Checked once a day at session start, and by `doctor`
+    /// (which promotes only with --fix). Without options, shows the current values.
     Promotion {
-        /// Window: a number of days such as `30d` (1 to 180). Default 30d.
-        #[arg(long)]
-        window: Option<String>,
         /// Percent of the active projects that must use the agent (1 to 100). Default 75.
         #[arg(long)]
         min_share: Option<i64>,

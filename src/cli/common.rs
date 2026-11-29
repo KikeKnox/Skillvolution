@@ -3,15 +3,6 @@ use serde::Serialize;
 use skillvolution::vault::Vault;
 use std::{io::Read, path::PathBuf};
 
-/// `30d` or `30` as a number of days.
-pub(crate) fn parse_days(text: &str) -> Result<i64> {
-    let digits = text.trim().strip_suffix('d').unwrap_or(text.trim());
-    digits
-        .parse()
-        .ok()
-        .with_context(|| format!("invalid --window {text:?}: use a number of days like 30d"))
-}
-
 pub(crate) fn print_json(value: &impl Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())

@@ -1,5 +1,5 @@
 use super::args::{AgentsCommand, ModelRef, ModelsAction};
-use super::common::{open, parse_days, resolve_project, validate_project};
+use super::common::{open, resolve_project, validate_project};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
@@ -52,10 +52,10 @@ fn promotion_report(status: &skillvolution::vault::PromotionStatus, changed: boo
         lines.push("Saved the promotion thresholds.".to_owned());
     }
     lines.push(format!(
-        "Promotion thresholds: window {}d, min share {}%, min projects {}, min delegations {} (mean per using project).",
-        s.window_days, s.min_share, s.min_projects, s.min_delegations
+        "Promotion thresholds: min share {}%, min projects {}, min delegations {} (mean per using project).",
+        s.min_share, s.min_projects, s.min_delegations
     ));
-    lines.push(format!("Active projects in the window: {}.", status.active));
+    lines.push(format!("Active projects: {}.", status.active));
     let list = |items: Vec<String>| {
         if items.is_empty() {
             "none".to_owned()
@@ -200,20 +200,14 @@ pub(crate) fn run_agents(db: &Option<PathBuf>, command: AgentsCommand) -> Result
             lines
         }
         AgentsCommand::Promotion {
-            window,
             min_share,
             min_projects,
             min_delegations,
         } => {
             let vault = open(db)?;
             let mut settings = vault.promotion_settings()?;
-            let changed = window.is_some()
-                || min_share.is_some()
-                || min_projects.is_some()
-                || min_delegations.is_some();
-            if let Some(window) = window {
-                settings.window_days = parse_days(&window)?;
-            }
+            let changed =
+                min_share.is_some() || min_projects.is_some() || min_delegations.is_some();
             settings.min_share = min_share.unwrap_or(settings.min_share);
             settings.min_projects = min_projects.unwrap_or(settings.min_projects);
             settings.min_delegations = min_delegations.unwrap_or(settings.min_delegations);

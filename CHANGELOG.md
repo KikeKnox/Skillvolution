@@ -7,6 +7,12 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+### Changed
+
+- Agent promotion has no time window any more: `--window` is gone from `agents promotion`, and
+  the share, project and delegation thresholds are evaluated over every event the vault keeps
+  (180 days). A `promotion_window_days` value stored by an older binary is ignored.
+
 ## [v0.7.2]
 
 _2026-11-29_

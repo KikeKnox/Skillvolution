@@ -498,7 +498,7 @@ skillvolution agents models add CLIENT TIER MODEL [--provider P] [--effort E] [-
 skillvolution agents models remove|enable|disable CLIENT TIER MODEL [--provider P] [--effort E]
 skillvolution agents models set CLIENT TIER MODEL [--effort E]
 skillvolution agents models unset CLIENT TIER
-skillvolution agents promotion [--window Nd] [--min-share PCT] [--min-projects N] [--min-delegations N]
+skillvolution agents promotion [--min-share PCT] [--min-projects N] [--min-delegations N]
 skillvolution agents add ID... [--global | --project KEY] [--force]
 skillvolution agents remove ID... [--global]
 skillvolution agents sync [--apply [--force]] [--global | --project KEY]
@@ -529,11 +529,12 @@ skillvolution agents import PATH [-o DIR]
   - Rows written by an older binary's `models set` (`agent_models`) are migrated by the v9
     schema migration as priority-0 rows.
 - `promotion` shows, and with options changes, when a global-scope vault agent is promoted to a
-  per-user install. Within the window (`--window`, `1d` to `180d`, default `30d`), an agent passes
-  when it was delegated to after its install in that project in at least `--min-share` percent
-  of the active projects (those with any Skillvolution event; default 75), in at least
+  per-user install. An agent passes when it was delegated to after its install in that project in
+  at least `--min-share` percent of the active projects (those with any Skillvolution event still
+  kept; default 75), in at least
   `--min-projects` projects (default 6, i.e. more than 5), with a mean of at least
-  `--min-delegations` delegations per using project (default 3). A project agent never
+  `--min-delegations` delegations per using project (default 3). There is no time window: every
+  event the vault keeps (180 days) counts. A project agent never
   promotes. Overrides are stored in the vault; without options the command prints the current
   values, the number of active projects, the candidates and the agents already promoted. Session
   start evaluates it at most once a day and installs per user (every client set up per user,

@@ -20,8 +20,7 @@ pub use events::{Event, MAX_REASON_CHARS, error_class, scrub_text, search_query_
 pub use location::{network_fs, warn_if_unsafe};
 pub use outcomes::{OutcomeRecord, OutcomeSummary};
 pub use promotion::{
-    Candidate, Evaluation, MAX_WINDOW_DAYS, PromotionSettings, PromotionStatus, UsageRow, evaluate,
-    promotion_status,
+    Candidate, Evaluation, PromotionSettings, PromotionStatus, UsageRow, evaluate, promotion_status,
 };
 pub use revisions::{Proposal, Revision, SkillView, kind_conflict};
 pub use search::{SearchPage, SkillMetadata};
