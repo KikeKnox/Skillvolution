@@ -2,7 +2,7 @@
 name: skill-evaluation
 description: Use when judging whether a candidate lesson deserves to become a shared Skillvolution vault skill (keep global, keep project, or discard), when reviewing or rewriting an existing vault skill, or when a vault skill keeps collecting failed reports. Gives the quality rubric, the hard gates, and the exact verdict format publish_skill expects.
 ---
-<!-- skillvolution-managed:skill-evaluation:v1 -->
+<!-- skillvolution-managed:skill-evaluation:v2 -->
 # Skill evaluation
 
 A vault skill is a procedure another agent will follow without knowing you. It earns its place only if following it is faster and safer than working the problem out again. Your job is to keep the vault small and sharp: most candidates should be discarded, and the ones you keep should leave your hands better written than they arrived.
@@ -35,12 +35,22 @@ You are usually a fresh subagent handed only a candidate. Judge the text in fron
    | Pitfalls | the dead ends and misleading signals actually hit in the evidence, each with why it misleads |
    | Verification | an objective check — a command and its expected output, or a test — that tells the reader the procedure worked |
    | Evidence link | every key step is backed by the `Observed / Tried / Result` evidence; nothing in the procedure was invented beyond it |
-   | Generality | names, paths, and values are generalized; anything still project-specific is the reason for project scope |
+   | Generality | names, paths, and values are generalized; anything still project- or domain-specific is the reason for project scope (step 5) |
    | Concision | under ~150 lines, no narrative of the original task, no filler or repetition |
 
    Keep only if every gate passes, the total is at least **11 of 16**, and Trigger, Procedure, and Verification each score at least 1.
 4. **Fix what is editorial.** When the lesson is sound but the writing is weak, rewrite it rather than discarding it: sharpen the description, turn prose into numbered steps, move dead ends into Pitfalls, generalize values, cut the story. Never add steps, commands, or claims that the evidence does not support — missing substance is a reason to discard, not to invent.
-5. **Choose the scope.** `keep global` when the lesson transfers to unrelated codebases (a tool, language, library, or platform behavior). `keep project` when it depends on this repository's layout, scripts, conventions, or internal services. When unsure, prefer project: a narrow true skill beats a broad misleading one.
+5. **Choose the scope.** Global must be earned: the lesson has to be useful beyond the domain where it was found.
+   - `keep global` only for the behavior of a general-purpose tool, language, library, build system, or OS that many unrelated kinds of projects use, or a technique that does not depend on any domain. Test: would an agent working on a different kind of project (a web app, a CLI, a data pipeline) plausibly hit it?
+   - `keep project` when it depends on this repository's layout, scripts, conventions, or internal services, **and** when it is about a niche service or domain: one third-party API, exchange, blockchain program, national registry or gazette, or business domain (trading, betting). A quirk of such an API is still project scope, even though it is platform behavior.
+   - When unsure, prefer project: a narrow true skill beats a broad misleading one.
+
+   | Global | Project |
+   |---|---|
+   | `sqlite-busy-snapshot-ignores-busy-timeout`: SQLite WAL locking | `polymarket-gamma-closed-param-resolution`: one prediction-market API |
+   | `cargo-dist-release-title-from-changelog-heading`: a Rust release tool | `pumpfun-events-dual-emission`: one Solana program's events |
+   | `systemd-execstart-braced-var-no-word-split`: the Linux service manager | `boe-spanish-gazette-data-sources`: one national gazette |
+   | `tokio-paused-time-vs-real-io`: a widely used async runtime | `mexc-spot-api-v3-gotchas`: one exchange's API |
 6. **Check the publish constraints** before answering, so the publication is not rejected:
    - `id` and every tag: lowercase ASCII letters or digits in hyphen-separated groups (`rust-sqlite-busy-timeout`, not `rust_sqlite` or `SQLite`); `id` 1-64 bytes; at most 8 tags of up to 32 bytes.
    - `description`: a single line of at most 280 bytes (an em dash or accented letter counts 2-4 bytes).

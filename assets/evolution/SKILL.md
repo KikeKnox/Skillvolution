@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, whenever a "vault skills matching this request" suggestion appears, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v15 -->
+<!-- skillvolution-managed:evolution:v16 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -76,8 +76,12 @@ keep only if the lesson is verified (the evidence names a real observed
 result), non-obvious, reusable beyond the original task, costly to miss,
 safe (no secrets or private data), and a single lesson; rewrite weak wording
 but never invent steps the evidence does not support; most candidates
-should be discarded. `global` means the lesson transfers to unrelated
-codebases; `project` means it depends on this repository.
+should be discarded. `global` means a general-purpose tool, language,
+library, build system, or OS behavior (or a domain-free technique) that
+unrelated kinds of projects hit;
+`project` means it depends on this repository or on a niche service or
+domain (one third-party API, exchange, blockchain program, or gazette).
+When unsure, choose `project`.
 
 Candidate:
 - id: <id>

@@ -288,7 +288,7 @@ fresh subagent following `skill-evaluation` (`agent-evaluation` for `publish_age
 
 | Skill | Purpose |
 |---|---|
-| `evolution` (v15) | The vault loop: search and apply, report outcomes, reflect, dispatch the evaluator, publish |
+| `evolution` (v16) | The vault loop: search and apply, report outcomes, reflect, dispatch the evaluator, publish |
 | `skill-evaluation` | The evaluator subagent's rubric: hard gates, 16-point rubric (keep at 11+), verdict format `publish_skill` expects |
 | `skill-acquisition` | What an agent follows on noticing it lacks know-how: vault first, then local and authoritative sources, a small experiment, stop-loss, capture |
 | `agent-evaluation` | The evaluator's rubric for a vault agent: hard gates (bounded role, no delegation, verifiable output contract, listed skills exist, verified, safe), 16-point rubric (keep at 11+), verdict format `publish_agent` expects |
