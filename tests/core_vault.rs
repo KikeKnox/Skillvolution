@@ -1468,6 +1468,62 @@ fn migrates_a_v7_database_adding_events() {
     );
 }
 
+/// Events whose JSON has an unexpected shape: the count trigger and the v10 backfill must
+/// skip what they cannot read, not abort the insert or the migration.
+const ODD_EVENTS: &str = r#"INSERT INTO events (kind, data) VALUES
+    ('suggest', '{"suggested":["x", 3, null, {"id": 7}, {"id": "ok", "version": 2}]}'),
+    ('suggest', '{"suggested":"x"}'),
+    ('suggest', '[1, 2]'),
+    ('search', '{"total":1,"ids":"x"}'),
+    ('search', '{"ids":{"a":"b"}}');"#;
+
+fn suggested_subjects(conn: &rusqlite::Connection) -> Vec<(String, i64)> {
+    conn.prepare("SELECT subject, n FROM event_totals WHERE kind = 'suggested'")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn recording_events_with_unexpected_json_shapes_does_not_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skills.db");
+    drop(Vault::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(ODD_EVENTS).unwrap();
+    assert_eq!(suggested_subjects(&conn), [("ok".to_owned(), 1)]);
+    let search_results: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM event_totals WHERE kind = 'search_result'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(search_results, 0);
+}
+
+#[test]
+fn migrating_a_v9_database_with_events_of_unexpected_json_shapes_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skills.db");
+    drop(Vault::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DROP TRIGGER events_count; DROP TABLE event_counts; DROP TABLE event_totals;",
+    )
+    .unwrap();
+    conn.execute_batch(ODD_EVENTS).unwrap();
+    conn.pragma_update(None, "user_version", 9).unwrap();
+    drop(conn);
+
+    drop(Vault::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(suggested_subjects(&conn), [("ok".to_owned(), 1)]);
+}
+
 #[test]
 fn migrates_a_v9_database_backfilling_event_counts_from_kept_events() {
     let dir = tempfile::tempdir().unwrap();

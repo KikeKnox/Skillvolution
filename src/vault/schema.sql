@@ -227,13 +227,13 @@ BEGIN
         j.value, 0,
         '', 1
     FROM json_each(NEW.data, '$.ids') j
-    WHERE NEW.kind = 'search' AND j.type = 'text'
+    WHERE NEW.kind = 'search' AND json_type(NEW.data, '$.ids') = 'array' AND j.type = 'text'
     ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
     INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
     SELECT 'search_result', j.value, 0,
         '', 1, NEW.at, NEW.at
     FROM json_each(NEW.data, '$.ids') j
-    WHERE NEW.kind = 'search' AND j.type = 'text'
+    WHERE NEW.kind = 'search' AND json_type(NEW.data, '$.ids') = 'array' AND j.type = 'text'
     ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
         n = n + excluded.n,
         first_at = min(first_at, excluded.first_at),
@@ -243,13 +243,15 @@ BEGIN
         json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
         '', 1
     FROM json_each(NEW.data, '$.suggested') j
-    WHERE NEW.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL
+    WHERE NEW.kind = 'suggest' AND json_type(NEW.data, '$.suggested') = 'array'
+          AND j.type = 'object' AND json_type(j.value, '$.id') = 'text'
     ON CONFLICT (day, kind, client, project, subject, version, detail) DO UPDATE SET n = n + excluded.n;
     INSERT INTO event_totals (kind, subject, version, detail, n, first_at, last_at)
     SELECT 'suggested', json_extract(j.value, '$.id'), COALESCE(json_extract(j.value, '$.version'), 0),
         '', 1, NEW.at, NEW.at
     FROM json_each(NEW.data, '$.suggested') j
-    WHERE NEW.kind = 'suggest' AND json_extract(j.value, '$.id') IS NOT NULL
+    WHERE NEW.kind = 'suggest' AND json_type(NEW.data, '$.suggested') = 'array'
+          AND j.type = 'object' AND json_type(j.value, '$.id') = 'text'
     ON CONFLICT (kind, subject, version, detail) DO UPDATE SET
         n = n + excluded.n,
         first_at = min(first_at, excluded.first_at),
