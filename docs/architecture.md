@@ -23,7 +23,7 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `mcp.rs` | JSON-RPC server loop on stdio (`serve --client`); `initialize`, `tools/list` (nine tools), `tools/call`; tool argument validation; `publish_agent` and `usage_report` |
+| `mcp/` | JSON-RPC server over stdio, split by seam: `mod.rs` (`serve` loop, tool argument types, `initialize`), `tools.rs` (the nine tool schemas behind `tools/list`), `dispatch.rs` (`tools/call`: argument validation, `publish_agent`, `usage_report`) |
 | `mcp_agents.rs` | The MCP agent tools behind `search_agents`, `install_agent` (the shared `agents::install`) and `list_models`; never return an agent's body |
 | `git_exclude.rs` | Keeps agent files written inside a project out of git: anchored lines in a marked block of `.git/info/exclude` (the common git dir for worktrees), removed on uninstall |
 
@@ -31,13 +31,15 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `hook.rs` | `session-start`, `prompt`, `tool-use`, `stop`, `session-end`, `approve` implementations; prompt keyword extraction and relevance gate; Claude transcript scan; per-session work/review flags |
+| `hook/` | The hook implementations, split by job: `mod.rs` (re-exports), `suggest.rs` (prompt keywords, relevance gate, `prompt`), `synonyms.rs` (the Spanish to English table and inflections), `session.rs` (`session-start` catalog), `reminder.rs` (Stop and review reminders, Claude transcript scan, work/delegation tools), `clients.rs` (Devin and the flag-tracked clients: `tool-use`, `stop`, `session-end`, `approve`) |
 
 ### Vault
 
 | Module | Role |
 |---|---|
-| `vault/mod.rs` | `Vault` connection setup, pragmas, migrations, validation helpers, deprecate/undeprecate |
+| `vault/mod.rs` | `Vault` connection setup, pragmas, retention, deprecate/undeprecate |
+| `vault/schema.rs` | `SCHEMA`, the ordered `MIGRATIONS` chain, schema version and `application_id`, `migrate` |
+| `vault/validate.rs` | Validation helpers: ids, tags, text, sections, secret detection; tag join/split |
 | `vault/schema.sql` | Table/view definitions for the initial schema |
 | `vault/search.rs` | FTS5 search, ranking, catalog listing |
 | `vault/revisions.rs` | Publish logic: versioning, scope, optimistic concurrency, proven-version guard |
@@ -47,7 +49,7 @@ client hooks.
 | `vault/events.rs`, `vault/telemetry.rs` | The local `events` table (recording, retention) and its `summary`/`events` queries behind `telemetry` and `usage_report` |
 | `vault/promotion.rs` | Promotion thresholds (compiled defaults, overrides in `vault_meta`) and the pure evaluation over usage events |
 | `vault/outcomes.rs` | Outcome recording and listing (`helped`/`failed`/`not_applicable`) |
-| `vault/transfer.rs` | `purge`, JSON export/import, `backup` (`VACUUM INTO`) |
+| `vault/transfer/` | `mod.rs` (export document types, `backup` via `VACUUM INTO`), `purge.rs` (`purge`, search index rebuild), `json.rs` (`export_json`, `import_json`) |
 | `vault/location.rs` | Default vault path; network-filesystem detection (advisory) |
 
 ### Setup / clients
@@ -57,7 +59,7 @@ client hooks.
 | `setup/mod.rs` | `Scope`, `Change`/`Edit` model, atomic apply with rollback, `setup`/`--remove`/`--dry-run` orchestration; `SKILLS`, the table of managed skills (`evolution`, `skill-evaluation`, `skill-acquisition`, `agent-evaluation`) embedded from `assets/<name>/SKILL.md` |
 | `setup/client.rs` | `ClientKind` enum, client sets, per-client `global_dir`/`changes`/`removals` dispatch |
 | `setup/common.rs` | Shared pieces: config dirs from env, the managed skills' changes/removals (one per `SKILLS` entry) and `AGENTS.md` block, MCP server argv |
-| `setup/fs_safe.rs` | Atomic file writes with backup; per-skill ownership checks (`check_skill`/`is_our_skill` by marker name); strict-JSON load/merge/remove helpers |
+| `setup/fs_safe.rs` | Atomic file writes with backup; per-skill ownership checks (`check_skill`/`is_our_skill` by marker name); strict-JSON load/merge/remove helpers; unit tests in `fs_safe/tests.rs` |
 | `setup/hooks.rs` | Builds hook entries for all clients; own entries are recognized by command text so reruns replace instead of duplicating |
 | `setup/permissions.rs` | Permission grants merged into client settings (subagent dispatch + MCP tools) |
 | `setup/plugin.rs` | Embeds `assets/opencode/skillvolution.js` with `--bin`/`--db` substitution; a test pins the plugin's `REVIEW_REMINDER` to `hook::STOP_REASON` |
@@ -77,7 +79,7 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `doctor.rs` | Health checks (vault + client configuration); read-only unless `--fix` |
+| `doctor/` | Health checks, read-only unless `--fix`: `mod.rs` (`run`, report types), `database.rs` (vault and search index), `clients.rs` (client configuration, versions), `agents.rs` (agent files, promotion), `repair.rs` (`--fix`) |
 | `relocate.rs` | Move the vault file and repoint client configs |
 | `update.rs` | Self-update: back up the vault, run the release installer through `axoupdater` (install receipt), then the new binary's `doctor --fix` |
 | `project.rs` | Derive the project key from the enclosing git repository |
@@ -107,7 +109,7 @@ From `src/vault/schema.sql` (current schema v10):
 
 ## Schema versioning and migrations
 
-- Current version: **v10**. Ordered `MIGRATIONS` chain in `src/vault/mod.rs`:
+- Current version: **v10**. Ordered `MIGRATIONS` chain in `src/vault/schema.rs`:
   - v1 → v2: add `devin_hook_state`.
   - v2 → v3: FTS rows addressed by `rowid`; one outcome per skill/version/project/UTC day; legacy drafts retired; hook-state timestamp columns and pruning support.
   - v3 → v4: `loads` table; `current_skills` recreated with `prior_helped`/`prior_failed`.
@@ -152,7 +154,7 @@ From `src/vault/search.rs`:
 
 ## Publishing rules
 
-Enforced in `src/vault/revisions.rs` (and `mcp.rs` for tool-level checks):
+Enforced in `src/vault/revisions.rs` (and `mcp/dispatch.rs` for tool-level checks):
 
 - `id` and tags: lowercase ASCII letters/digits in hyphen-separated groups. `id` 1–64 bytes; at most 8 tags of 32 bytes each.
 - `description` and `verdict_reason`: single line, at most 280 bytes.
@@ -180,7 +182,7 @@ Enforced in `src/vault/revisions.rs` (and `mcp.rs` for tool-level checks):
 
 ## Hooks
 
-`src/hook.rs`. All hook entry points **fail open**: errors print
+`src/hook/`. All hook entry points **fail open**: errors print
 `skillvolution hook: <err>` to stderr and the process exits 0, so a broken
 vault never stalls the agent.
 
@@ -191,7 +193,7 @@ Two tracking designs. In both, work is a file edit, **a successful `get_skill`**
 
 When the span holds successful delegations to managed vault agents after the last review, the Claude Code hook and the OpenCode plugin append a second line to the reminder, `Delegated vault agents to report: counter-agent v2, reviewer v1.` (ids deduplicated, versions from the generated file's marker), so the delegation is not mistaken for a built-in agent; the constant itself is unchanged. In OpenCode, tool calls of a child (subagent) session count toward the parent only when they are file edits: a child's own `get_skill` loads and `report_skill_outcome` calls are about its skills and never mark the parent reviewed. Project agent files are looked up under the plugin input's `worktree` (the repository root, where `agents add` writes), falling back to `directory`.
 
-The reminder text is `STOP_REASON` in `hook.rs`: it asks for `report_skill_outcome` on every skill loaded with `get_skill` and every vault agent delegated to, then for any lesson meeting the criteria a fresh subagent following the `skill-evaluation` skill (`agent-evaluation` for an agent), then `publish_skill` (`publish_agent` for an agent). The OpenCode plugin's `REVIEW_REMINDER` must be identical (a test checks it).
+The reminder text is `STOP_REASON` in `hook/reminder.rs`: it asks for `report_skill_outcome` on every skill loaded with `get_skill` and every vault agent delegated to, then for any lesson meeting the criteria a fresh subagent following the `skill-evaluation` skill (`agent-evaluation` for an agent), then `publish_skill` (`publish_agent` for an agent). The OpenCode plugin's `REVIEW_REMINDER` must be identical (a test checks it).
 
 `hook approve` (wired to PermissionRequest for Devin and Codex) emits
 `{"decision":"approve","reason":"Skillvolution-managed tool"}` for
@@ -214,7 +216,7 @@ skills by track record. The `session_start` event records `lean`.
 
 `hook prompt` is prompt-time retrieval: SessionStart runs before the task is known, so
 the session start alone rarely surfaces the right skill. The hook reads the payload's `prompt`
-field and runs, in `hook.rs`:
+field and runs, in `hook/suggest.rs`:
 
 1. **Keywords** — split on non-alphanumerics, lowercase and fold Latin diacritics (the
    same folding FTS5's `remove_diacritics 2` does), then drop English and Spanish
