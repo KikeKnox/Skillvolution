@@ -7,6 +7,12 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/release.sh` pushes `refs/heads/main` and `refs/tags/vX.Y.Z` by full name. A branch
+  named like the tag made the bare `git push origin vX.Y.Z` fail with "src refspec matches more
+  than one", after `main` had already been pushed.
+
 ## [v0.7.3]
 
 _2026-11-30_

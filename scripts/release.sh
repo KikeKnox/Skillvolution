@@ -114,7 +114,8 @@ git add -- "${FILES[@]}"
 git commit --quiet -m "Release $tag"
 edited=0
 git tag -a "$tag" -m "$tag"
-git push origin main
-git push origin "$tag"
+# Full refs: a branch named like the tag (or a tag named main) would make a bare name ambiguous.
+git push origin refs/heads/main
+git push origin "refs/tags/$tag"
 
 echo "Released $tag. Release workflow: $REPO_URL/actions/workflows/release.yml"
