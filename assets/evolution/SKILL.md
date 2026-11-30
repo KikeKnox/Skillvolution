@@ -80,7 +80,8 @@ should be discarded. `global` means a general-purpose tool, language,
 library, build system, or OS behavior (or a domain-free technique) that
 unrelated kinds of projects hit;
 `project` means it depends on this repository or on a niche service or
-domain (one third-party API, exchange, blockchain program, or gazette).
+domain (one third-party API, exchange, blockchain program, gazette, or
+business domain such as trading or betting).
 When unsure, choose `project`.
 
 Candidate:
