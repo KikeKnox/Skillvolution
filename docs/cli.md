@@ -441,7 +441,12 @@ skillvolution purge ID [--version N] [--force]
 ```
 
 Permanently deletes a skill — or, with `--version N`, just that revision — together
-with its outcomes, loads, and search-index row. Deletes the row(s) immediately, then compacts
+with its outcomes, loads, search-index row, and its usage telemetry: the events, daily
+counts and lifetime totals recorded for that id (for `--version N`, only that version's;
+rows with no version belong to the id as a whole and go with a full purge), so `telemetry
+history ID` no longer shows it and a skill later published under the same id starts with
+no usage. Other events that merely mention the id in their data (a `suggest` event's list)
+are kept and age out with the 180-day retention. Deletes the row(s) immediately, then compacts
 the file (secure_delete, VACUUM, WAL checkpoint) so purged content doesn't linger on
 disk. Compaction can't complete while another connection (an AI client's MCP server)
 holds the vault open; then it prints a warning and the content may linger until a later

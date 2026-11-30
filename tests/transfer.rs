@@ -100,6 +100,66 @@ fn purge_whole_skill_removes_search_get_and_outcomes() {
     assert_eq!(vault.search("skill-b", None, 20, 0).unwrap().total, 0);
 }
 
+/// Rows of `events`, `event_counts` and `event_totals` whose subject is `id`, by version.
+fn telemetry_versions(dir: &std::path::Path, id: &str) -> Vec<(String, i64)> {
+    let conn = rusqlite::Connection::open(dir.join("skills.db")).unwrap();
+    let mut rows = Vec::new();
+    for (table, version) in [
+        ("events", "COALESCE(version, 0)"),
+        ("event_counts", "version"),
+        ("event_totals", "version"),
+    ] {
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT {version} FROM {table} WHERE subject = ?1 ORDER BY 1"
+            ))
+            .unwrap();
+        let found = statement
+            .query_map([id], |row| row.get::<_, i64>(0))
+            .unwrap();
+        rows.extend(found.map(|version| (table.to_owned(), version.unwrap())));
+    }
+    rows
+}
+
+#[test]
+fn purge_removes_the_ids_telemetry_for_the_purged_versions_only() {
+    let (dir, mut vault) = open();
+    Draft::new("skill-t").propose(&mut vault);
+    Draft::new("skill-t")
+        .expected_version(1)
+        .propose(&mut vault);
+    Draft::new("skill-u").propose(&mut vault);
+    let rows = |id| telemetry_versions(dir.path(), id);
+    // Each event also lands in `event_counts` and `event_totals` through the trigger;
+    // the one without a version belongs to the id as a whole.
+    let conn = rusqlite::Connection::open(dir.path().join("skills.db")).unwrap();
+    conn.execute_batch(
+        "INSERT INTO events (kind, subject, version) VALUES
+             ('load', 'skill-t', 1), ('load', 'skill-t', 2), ('load', 'skill-u', 1);
+         INSERT INTO events (kind, subject) VALUES ('load', 'skill-t');",
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(rows("skill-t").len(), 9);
+
+    vault.purge("skill-t", Some(2)).unwrap();
+    assert!(
+        rows("skill-t").iter().all(|(_, version)| *version != 2),
+        "{:?}",
+        rows("skill-t")
+    );
+    assert_eq!(
+        rows("skill-t").len(),
+        6,
+        "version 1 and the id-wide row stay"
+    );
+
+    vault.purge("skill-t", None).unwrap();
+    assert!(rows("skill-t").is_empty(), "{:?}", rows("skill-t"));
+    assert_eq!(rows("skill-u").len(), 3, "other ids are untouched");
+}
+
 #[test]
 fn purge_deletes_loads_and_export_leaves_them_out() {
     let (_dir, mut vault) = open();

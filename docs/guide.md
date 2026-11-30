@@ -239,7 +239,8 @@ Publication is automatic, so humans review afterwards. These are the questions t
   day.
 - **Is this skill trustworthy?** `skillvolution show ID` shows the evidence and the
   evaluator's verdict note. `skillvolution deprecate ID` hides the skill;
-  `skillvolution purge ID` removes it for good. `purge` uses secure-delete, `VACUUM`, and
+  `skillvolution purge ID` removes it for good, with its outcomes, loads and usage telemetry
+  (`telemetry history ID` forgets it). `purge` uses secure-delete, `VACUUM`, and
   a WAL checkpoint, and warns when it can't compact because another connection holds the
   vault open.
 - **Fix it by hand:** `get` the skill, edit the file, then `publish --replace`.

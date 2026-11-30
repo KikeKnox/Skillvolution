@@ -1,5 +1,9 @@
 use super::*;
 
+/// Tables keyed by the id in `subject`: a purge removes the id's usage history with it,
+/// so a later skill published under the same id does not inherit it.
+const TELEMETRY_TABLES: [&str; 3] = ["events", "event_counts", "event_totals"];
+
 impl Vault {
     /// Rebuilds `skills_fts` from scratch in one IMMEDIATE transaction: clears it,
     /// then indexes every skill's latest published revision (deprecated skills
@@ -102,6 +106,9 @@ impl Vault {
         let mut report = match version {
             None => {
                 tx.execute("DELETE FROM loads WHERE id = ?1", [id])?;
+                for table in TELEMETRY_TABLES {
+                    tx.execute(&format!("DELETE FROM {table} WHERE subject = ?1"), [id])?;
+                }
                 let outcomes = tx.execute("DELETE FROM outcomes WHERE id = ?1", [id])?;
                 let revisions = tx.execute("DELETE FROM revisions WHERE id = ?1", [id])?;
                 revisions::clear_fts_row(&tx, id)?;
@@ -130,6 +137,12 @@ impl Vault {
                     "DELETE FROM loads WHERE id = ?1 AND version = ?2",
                     params![id, version],
                 )?;
+                for table in TELEMETRY_TABLES {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE subject = ?1 AND version = ?2"),
+                        params![id, version],
+                    )?;
+                }
                 let outcomes = tx.execute(
                     "DELETE FROM outcomes WHERE id = ?1 AND version = ?2",
                     params![id, version],
