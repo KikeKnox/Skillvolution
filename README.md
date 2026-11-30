@@ -21,6 +21,11 @@ and Cursor.
   keep verdict.
 - **Local, one file, nothing to run.** No server to host and no account. The database is
   created on first use, and you curate it afterwards from the CLI.
+- **One vault for all your machines.** `skillvolution export` writes the whole vault as
+  JSON. Keep that file in a git repository or a synced folder, and `skillvolution import`
+  on each machine merges in what the others learned. The live database stays on each
+  machine's local disk. See
+  [docs/guide.md#several-machines](docs/guide.md#several-machines).
 
 ## How it works
 

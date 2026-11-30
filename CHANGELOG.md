@@ -25,6 +25,18 @@ release tooling uses the heading as the GitHub release title.
   (180 days). A `promotion_window_days` value stored by an older binary is ignored.
 - Schema v10: run `skillvolution backup PATH` before the first use; older binaries cannot open
   a migrated vault.
+- The evaluator is stricter about `keep global` (#9). `skill-evaluation` v2: global is only for
+  the behavior of a general-purpose tool, language, library, build system or OS, or a technique
+  that doesn't depend on a domain. A lesson about one third-party API, exchange, blockchain
+  program, registry or business domain is `keep project`, even when it is platform behavior.
+  Step 5 gives real examples of each. The `evolution` skill is v16, with the same rule in its
+  fallback evaluator prompt. Rerun `setup` to refresh installed copies (`doctor` warns while they are out of date).
+- Internal: the largest source files are split into modules with no change in behavior (#11):
+  `src/hook/`, `src/doctor/`, `src/mcp/`, `src/vault/transfer/`, and `src/vault/{schema,validate}.rs`
+  out of `src/vault/mod.rs`. `docs/architecture.md`'s module map follows.
+- Docs: "Several machines" in `docs/guide.md` (and a line in the README) shares a vault between
+  machines through `export`/`import` in a git repository or a synced folder. The live `skills.db`
+  stays on each machine's local disk, because SQLite can't be shared safely as a synced or network file.
 
 ## [v0.7.2]
 

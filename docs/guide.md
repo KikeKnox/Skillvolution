@@ -303,6 +303,37 @@ One database is shared by every client and project.
   old file to `PATH.relocated.bak`. Project-level installs are left alone; rerun
   `setup --project DIR` for those.
 
+### Several machines
+
+The vault's strength is that what one machine learns can reach all the others. To
+coordinate them, share the **export**, never the database file:
+
+```bash
+# on the machine that learned something
+skillvolution export -o ~/vault-sync/skills.json   # a git repo or a synced folder
+# on each of the other machines
+skillvolution import ~/vault-sync/skills.json
+```
+
+- **Use a git repository or a synced folder** (Syncthing, Dropbox, a network share) for the
+  JSON file. Git also gives you history and review of what each machine added.
+- **Don't put `skills.db` itself there.** SQLite in WAL mode needs local file locking and
+  shared memory. A synced or network copy of a live database, with its `-wal` file, can
+  corrupt or diverge when two machines write to it.
+- **Import is a merge.** Identical revisions and outcomes are skipped, new ones are added,
+  and deprecations carry over (an `undeprecate` doesn't, so repeat it on each machine). It runs in one transaction, so it either applies fully or
+  not at all.
+- **Conflicts stop the import.** If two machines each published a *different* version
+  with the same number of the same skill (both made v3 of `foo`), or the same id with a
+  different scope, `import` aborts and names the skill. Resolve it on one machine
+  (`show`, `get`, then `publish --replace` or `purge --version`), export again, and
+  import. Importing often, before publishing on another machine, keeps this rare.
+- **Project scope follows the repository name.** The project key is the name of the
+  repository's root directory, so clone your repositories under the same name on every
+  machine, or their project skills won't be visible there.
+- **Not exported:** loads, telemetry events, client versions, models and hook state stay
+  on each machine.
+
 ## Retrieval and ranking
 
 **Per-prompt suggestions** (`hook prompt`) aim for precision: they print nothing rather
