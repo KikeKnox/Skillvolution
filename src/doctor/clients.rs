@@ -105,7 +105,9 @@ fn client_check(kind: ClientKind, bin: &Path, db: &Path) -> Result<(Vec<Check>, 
         ));
     }
 
-    if kind == ClientKind::ClaudeCode {
+    // Skipped when not configured: a client the user never set up (or removed) has
+    // no registration to complain about.
+    if kind == ClientKind::ClaudeCode && configured {
         let problem = match setup::claude_mcp_registration()? {
             Some(ClaudeMcp::Missing) => {
                 Some("`claude mcp get skillvolution` reports no registration; rerun setup")
@@ -118,9 +120,8 @@ fn client_check(kind: ClientKind, bin: &Path, db: &Path) -> Result<(Vec<Check>, 
         if let Some(problem) = problem {
             // Re-applying the client already registers it, like setup does.
             checks.push(
-                Check::warn("Claude Code MCP registration", problem).with_fix(
-                    (configured && !reapply).then(|| Fix::RegisterClaudeMcp(bin.clone())),
-                ),
+                Check::warn("Claude Code MCP registration", problem)
+                    .with_fix((!reapply).then(|| Fix::RegisterClaudeMcp(bin.clone()))),
             );
         }
     }

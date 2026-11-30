@@ -692,6 +692,25 @@ fn a_claude_code_registration_without_client_is_flagged_and_fix_reregisters() {
     assert!(!stdout.contains("MCP registration"), "{stdout}");
 }
 
+// A client the user never configured (or removed) is not nagged about its registration.
+#[cfg(unix)]
+#[test]
+fn an_unconfigured_claude_code_gets_no_registration_warning() {
+    let env = Env::new();
+    let bin_dir = env.home.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    // `mcp get` fails, like a CLI with no skillvolution registration.
+    write_executable(&bin_dir.join("claude"), "#!/bin/sh\nexit 1\n");
+
+    let output = env.doctor().env("PATH", &bin_dir).output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("[ok] Claude Code: installed but not configured"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("MCP registration"), "{stdout}");
+}
+
 #[test]
 fn fix_repoints_a_missing_configured_binary_at_the_current_one() {
     let env = Env::new();

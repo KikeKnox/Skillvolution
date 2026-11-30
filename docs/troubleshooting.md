@@ -232,7 +232,7 @@ claude CLI not found on PATH; register the MCP server manually: claude mcp add-j
 
 Run that command once `claude` is installed (or on PATH). `setup --remove` prints the
 matching `claude mcp remove --scope user skillvolution` when it can't reach the CLI.
-`doctor` also warns when the registration is missing, and `doctor --fix` re-registers it
+`doctor` also warns when the registration is missing (only for a configured Claude Code, not one you removed or never set up), and `doctor --fix` re-registers it
 once `claude` is on `PATH`.
 
 ## Where are my backups?
