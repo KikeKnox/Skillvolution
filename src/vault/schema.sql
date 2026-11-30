@@ -162,9 +162,9 @@ CREATE INDEX events_kind_at ON events(kind, at);
 
 -- Permanent usage totals, kept by the `events_count` trigger in the same transaction as
 -- each event and never pruned, so lifetime usage survives the 180-day event retention.
--- `event_counts` holds one row per UTC day, kind, client, project, subject and version;
--- `event_totals` one row per kind, subject and version over all time, with the exact
--- first and last time. Both carry `detail`: a short label from the event's data (search:
+-- `event_counts` holds one row per UTC day, kind, client, project, subject, version and
+-- detail; `event_totals` one row per kind, subject, version and detail over all time, with
+-- the exact first and last time. `detail` is a short label from the event's data (search:
 -- 'empty' when nothing was found; delegation: the model; outcome: the result;
 -- mcp_error/hook_error: 'tool-or-hook:class'). Each search also adds a `search_result` row
 -- per returned id and each suggestion a `suggested` row per suggested skill. Counts and

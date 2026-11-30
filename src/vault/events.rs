@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 /// Longest search query kept, in characters.
 const MAX_QUERY_CHARS: usize = 120;
+/// Longest event subject kept, in characters: an id, or the agent name a client reports
+/// (stored permanently in the usage totals, so bounded).
+pub(super) const MAX_SUBJECT_CHARS: usize = 64;
 /// Longest free-text reason kept (a rejection reason), in characters.
 pub const MAX_REASON_CHARS: usize = 200;
 
@@ -65,6 +68,13 @@ impl<'a> Event<'a> {
     }
 }
 
+fn cut_subject(subject: &str) -> &str {
+    match subject.char_indices().nth(MAX_SUBJECT_CHARS) {
+        Some((end, _)) => &subject[..end],
+        None => subject,
+    }
+}
+
 impl Vault {
     /// Records `event`; see `log_event` for the form callers on a main path use.
     pub fn record_event(&self, event: Event<'_>) -> Result<()> {
@@ -85,7 +95,7 @@ impl Vault {
                 event.project,
                 event.session,
                 event.kind,
-                event.subject,
+                event.subject.map(cut_subject),
                 event.version,
                 event.data.to_string(),
             ],
@@ -199,6 +209,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(&dir.path().join("vault.db")).unwrap();
         (dir, vault)
+    }
+
+    #[test]
+    fn a_long_subject_is_cut_to_the_maximum_on_a_char_boundary() {
+        let (_dir, vault) = vault();
+        let long = "é".repeat(100);
+        vault
+            .record_event(Event::new("delegation").subject(&long, None))
+            .unwrap();
+        let stored: String = vault
+            .conn
+            .query_row("SELECT subject FROM events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, "é".repeat(MAX_SUBJECT_CHARS));
+        let total: String = vault
+            .conn
+            .query_row("SELECT subject FROM event_totals", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total, stored);
     }
 
     #[test]
