@@ -13,10 +13,13 @@ release tooling uses the heading as the GitHub release title.
   time with the first and last time (`event_totals`), schema v10. A trigger keeps both in the
   same transaction as each event and they are never pruned, so usage since a skill or agent was
   created survives the 180-day event retention. The migration backfills them from the events
-  still kept. Counts and ids only, never exported.
+  still kept. Counts and ids only, never exported. Event subjects are cut to 64 characters,
+  and `purge` removes the id's events and totals with it (all versions, or only the purged
+  one), so an id published again later starts from zero.
 - `skillvolution telemetry history [ID] [--json]`: lifetime totals over every project, or one
   skill or agent's creation and version dates, uses (also per version), projects, recorded events, uses by client
-  and outcomes. The MCP `usage_report` tool takes `history` and `id` for the same.
+  and outcomes. ID can also be a built-in client agent such as `Explore`. The MCP
+  `usage_report` tool takes `history` and `id` for the same.
 
 ### Changed
 
@@ -37,6 +40,14 @@ release tooling uses the heading as the GitHub release title.
 - Docs: "Several machines" in `docs/guide.md` (and a line in the README) shares a vault between
   machines through `export`/`import` in a git repository or a synced folder. The live `skills.db`
   stays on each machine's local disk, because SQLite can't be shared safely as a synced or network file.
+
+### Fixed
+
+- Piping output into a reader that closes early (`skillvolution list | head -1`) no longer
+  panics with "failed printing to stdout: Broken pipe"; the process ends quietly, as unix tools
+  do.
+- `doctor` no longer warns that Claude Code's MCP registration is missing when Claude Code is
+  installed but not configured, for example after `setup --remove`.
 
 ## [v0.7.2]
 
