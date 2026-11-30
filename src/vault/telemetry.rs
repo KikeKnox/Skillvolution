@@ -3,8 +3,8 @@
 //! lifetime totals from `event_totals` and `event_counts` behind `telemetry history`.
 //! Read-only: nothing here writes to the vault.
 
-use super::{Vault, outcomes::UNREPORTED_LOAD};
-use anyhow::{Result, bail};
+use super::{Vault, events::MAX_SUBJECT_CHARS, outcomes::UNREPORTED_LOAD};
+use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use serde::Serialize;
 use serde_json::Value;
@@ -487,9 +487,16 @@ impl Vault {
         })
     }
 
-    /// The lifetime history of skill or agent `id` (see `SubjectHistory`).
+    /// The lifetime history of skill or agent `id` (see `SubjectHistory`). Any subject an
+    /// event can carry is accepted, not just vault ids: the client's built-in agents
+    /// (`Explore`, `general-purpose`) are recorded as delegations too.
     pub fn subject_history(&self, id: &str) -> Result<SubjectHistory> {
-        super::validate_id(id)?;
+        ensure!(
+            !id.is_empty()
+                && id.chars().count() <= MAX_SUBJECT_CHARS
+                && !id.chars().any(char::is_control),
+            "subject must be 1..{MAX_SUBJECT_CHARS} characters with no control characters"
+        );
         let conn = &self.conn;
         let kind: Option<String> = conn
             .query_row("SELECT kind FROM skills WHERE id = ?1", [id], |row| {

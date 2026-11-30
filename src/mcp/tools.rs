@@ -80,7 +80,7 @@ pub(crate) fn tools() -> Value {
                 "properties": {
                     "since": {"type": "string", "maxLength": 16, "default": "30d", "description": "Window start: YYYY-MM-DD or a number of days such as 7d"},
                     "history": {"type": "boolean", "default": false, "description": "Lifetime totals over every project instead of the window"},
-                    "id": {"type": "string", "maxLength": 64, "pattern": ID_PATTERN, "description": "A skill or agent id: its lifetime history instead of the window"}
+                    "id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "A skill or agent id, or a built-in agent name such as Explore: its lifetime history instead of the window"}
                 },
                 "additionalProperties": false
             },

@@ -217,8 +217,10 @@ or agent `ID`: `id`, `kind` (`skill`, `agent`, or null when it is no longer in t
 `created_at`, `versions[{version,created_at,status,uses}]`, `first_used`/`last_used` (when it was
 loaded or delegated to), `uses`, `projects`, `counts` (every recorded kind about it: `load`,
 `delegation`, `suggested`, `search_result`, `outcome`, `publish`, `agent_install`, ...),
-`uses_by_client` and `outcomes{helped,failed,not_applicable}` (from the outcome reports). An id
-with neither a vault entry nor recorded usage is an error.
+`uses_by_client` and `outcomes{helped,failed,not_applicable}` (from the outcome reports). `ID` may also be
+a client's built-in agent as listed under delegations (`Explore`, `general-purpose`): any name of up
+to 64 characters without control characters. A name with neither a vault entry nor recorded usage is
+an error.
 
 ## hook
 

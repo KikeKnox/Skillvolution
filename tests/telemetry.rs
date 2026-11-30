@@ -432,6 +432,35 @@ fn a_skills_history_has_its_dates_uses_and_outcomes() {
 }
 
 #[test]
+fn history_accepts_a_built_in_client_agent_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_with_uses(dir.path());
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO events (kind, client, subject, data) VALUES
+                 ('delegation', 'claude-code', 'general-purpose', '{\"model\":\"sonnet\"}')",
+            [],
+        )
+        .unwrap();
+    let agent = history(&db, Some("general-purpose"));
+    assert_eq!(agent["kind"], Value::Null);
+    assert_eq!(agent["uses"], 1);
+    let text = stdout(&run(&db, &["telemetry", "history", "general-purpose"]));
+    assert!(text.contains("general-purpose"), "{text}");
+    // Not something that could have been recorded: refused before the lookup.
+    for bad in ["x".repeat(65), "tab\there".to_owned()] {
+        let output = run(&db, &["telemetry", "history", &bad]);
+        assert!(!output.status.success(), "{bad:?}");
+        assert!(
+            stderr(&output).contains("subject must be"),
+            "{}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
 fn the_mcp_usage_report_serves_the_lifetime_history() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_with_uses(dir.path());
