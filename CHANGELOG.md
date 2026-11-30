@@ -7,6 +7,10 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+## [v0.7.3]
+
+_2026-11-30_
+
 ### Added
 
 - Lifetime telemetry: permanent totals of every event, per day (`event_counts`) and over all
