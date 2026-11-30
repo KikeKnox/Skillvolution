@@ -1433,6 +1433,7 @@ dependencies = [
  "anyhow",
  "axoupdater",
  "clap",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

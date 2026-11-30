@@ -23,7 +23,21 @@ struct Cli {
     command: Command,
 }
 
+/// Rust ignores SIGPIPE, so printing into a closed pipe (`skillvolution list | head -1`)
+/// panics. Restoring the default makes the process end quietly instead, as unix tools do.
+/// Safe for `serve` and hooks too: a vanished client just ends the process, and SQLite
+/// transactions leave the vault consistent. Windows has no SIGPIPE.
+#[cfg(unix)]
+fn restore_default_sigpipe() {
+    // SAFETY: called first in main, before any thread exists; `signal` only swaps a handler.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(unix)]
+    restore_default_sigpipe();
     let cli = Cli::parse();
     match cli.command {
         Command::Purge { id, version, force } => {

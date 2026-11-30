@@ -753,3 +753,32 @@ fn skill_md_id_fallback_does_not_resolve_symlinked_directories() {
         stdout(&out)
     );
 }
+
+// Piping into a reader that already left (`skillvolution list | head -0`) must end the
+// process quietly, not with Rust's "failed printing to stdout" panic. SIGPIPE only
+// exists on unix; Windows has none to restore.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_ends_the_process_without_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("skills.db");
+    let mut vault = Vault::open(&db).unwrap();
+    Draft::new("example")
+        .description("Use when testing")
+        .propose(&mut vault);
+    drop(vault);
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = support::cli()
+        .arg("--db")
+        .arg(&db)
+        .arg("list")
+        .stdout(writer)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!output.status.success());
+}
