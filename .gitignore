@@ -6,3 +6,6 @@
 **/**/CLAUDE.md
 .codegraph/
 /docs/plans/
+
+# Vault-derived evaluation data: private, never committed.
+/eval-data/

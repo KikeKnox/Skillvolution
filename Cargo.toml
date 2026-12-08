@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "system1", "eval"]
+
 [package]
 name = "skillvolution"
 version = "0.7.3"
