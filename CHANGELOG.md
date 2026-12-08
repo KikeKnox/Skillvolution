@@ -7,6 +7,10 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+### Changed
+
+- The vault now defaults to `~/.skillvolution/skills.db`. An existing vault stays where it is: its path is recorded once as `vault` in `~/.skillvolution/config.toml`.
+
 ### Fixed
 
 - `scripts/release.sh` pushes `refs/heads/main` and `refs/tags/vX.Y.Z` by full name. A branch

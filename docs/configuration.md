@@ -11,7 +11,7 @@ Variables the `skillvolution` binary reads:
 
 | Variable | Used by | Effect | Default |
 |---|---|---|---|
-| `SKILLVOLUTION_DB` | every command | Vault database path. `--db` wins over it; a relative value resolves against the current directory. | platform data dir (below) |
+| `SKILLVOLUTION_DB` | every command | Vault database path. `--db` wins over it; a relative value resolves against the current directory. | `~/.skillvolution/skills.db` (below) |
 | `SKILLVOLUTION_NO_INPUT` | `setup` | Any non-empty value forces the non-interactive path: every detected client is configured and the default database path is kept, with no prompts. | unset (prompts on a terminal) |
 | `SKILLVOLUTION_CLAUDE_TIMEOUT_SECS` | `setup`, `doctor` | Seconds a `claude mcp …` call may run before being killed. | `30` |
 | `CLAUDE_CONFIG_DIR` | `setup`, `doctor` | Claude Code's config directory. | `~/.claude` |
@@ -19,11 +19,11 @@ Variables the `skillvolution` binary reads:
 | `CODEX_HOME` | `setup`, `doctor` | Codex CLI's config directory. | `~/.codex` |
 | `GEMINI_CLI_HOME` | `setup`, `doctor` | Substitutes for the *home* directory `~/.gemini` is computed from — the config dir is `<value>/.gemini`. | `HOME` |
 | `XDG_CONFIG_HOME` | `setup`, `doctor` | OpenCode's config base — honored only when set to an absolute path. | `~/.config/opencode` |
-| `XDG_DATA_HOME` | every command | Vault base directory — honored only when set to an absolute path. | `~/.local/share` |
+| `XDG_DATA_HOME` | every command | Only locates a vault from an earlier release (below) — honored only when set to an absolute path. | `~/.local/share` |
 | `HOME` | every command | Home directory. | — |
 | `USERPROFILE` | every command | Home-directory fallback when `HOME` is unset (Windows). | — |
 | `APPDATA` | `setup`, `doctor` | Devin CLI's config base on Windows (`%APPDATA%\devin`). | — |
-| `LOCALAPPDATA` | every command | Vault base directory on Windows (`%LOCALAPPDATA%\skillvolution`). | falls back to `XDG_DATA_HOME`/`HOME` |
+| `LOCALAPPDATA` | every command | Only locates a vault from an earlier release on Windows (`%LOCALAPPDATA%\skillvolution`). | falls back to `XDG_DATA_HOME`/`HOME` |
 | `PATH` | `setup`, `doctor` | Client detection (each client's CLI) and resolving the `claude` CLI for MCP registration. | — |
 | `GITHUB_TOKEN` | `update` | Sent with the GitHub release queries, which lifts the unauthenticated API rate limit. | anonymous |
 | `AXOUPDATER_CONFIG_PATH` | `update` | Directory holding the install receipt (`skillvolution-receipt.json`) that the installer wrote. | `$XDG_CONFIG_HOME/skillvolution`, else `~/.config/skillvolution` (`%LOCALAPPDATA%\skillvolution` on Windows) |
@@ -81,12 +81,18 @@ Notes:
 
 ## Vault database path
 
-`--db PATH` > `SKILLVOLUTION_DB` > the platform default:
+`--db PATH` > `SKILLVOLUTION_DB` > `vault` in `~/.skillvolution/config.toml` >
+`~/.skillvolution/skills.db` (`USERPROFILE` standing in for `HOME` when unset).
 
-| Platform | Default |
+Earlier releases kept the vault elsewhere, and an existing vault is not moved. When
+`~/.skillvolution/skills.db` doesn't exist, no `vault` is set and a vault is found at the
+earlier default, the first command records its path once as `vault` in `config.toml` and
+keeps using it. That earlier default is:
+
+| Platform | Earlier default |
 |---|---|
-| Linux / macOS | `$XDG_DATA_HOME/skillvolution/skills.db` when `XDG_DATA_HOME` is an absolute, non-empty path; otherwise `~/.local/share/skillvolution/skills.db` (`USERPROFILE` standing in for `HOME` when unset) |
-| Windows | `%LOCALAPPDATA%\skillvolution\skills.db`; if `LOCALAPPDATA` is unset, the same `XDG_DATA_HOME`/`HOME` logic as Linux/macOS; if that `LOCALAPPDATA` path doesn't exist yet but a legacy `%USERPROFILE%\.local\share\skillvolution\skills.db` vault does, the legacy vault keeps being used |
+| Linux / macOS | `$XDG_DATA_HOME/skillvolution/skills.db` when `XDG_DATA_HOME` is an absolute, non-empty path; otherwise `~/.local/share/skillvolution/skills.db` |
+| Windows | `%LOCALAPPDATA%\skillvolution\skills.db`; if `LOCALAPPDATA` is unset, the Linux / macOS logic; if that path doesn't exist but `%USERPROFILE%\.local\share\skillvolution\skills.db` does, that one |
 
 The database and its parent directory are created on first open; the schema migrates
 automatically. A database written by a newer version refuses to open. See

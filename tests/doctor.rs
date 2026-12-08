@@ -477,7 +477,7 @@ fn a_malformed_client_config_fails_that_client_and_checks_the_others() {
 #[test]
 fn a_relocated_default_vault_warns_that_the_cli_still_uses_the_default() {
     let env = Env::new();
-    let default_db = env.home.path().join(".local/share/skillvolution/skills.db");
+    let default_db = env.home.path().join(".skillvolution/skills.db");
     fs::create_dir_all(default_db.parent().unwrap()).unwrap();
     fs::write(
         default_db.with_file_name("skills.db.relocated.bak"),
@@ -489,8 +489,8 @@ fn a_relocated_default_vault_warns_that_the_cli_still_uses_the_default() {
         .cli()
         .env_remove("SKILLVOLUTION_DB")
         .env_remove("XDG_DATA_HOME")
-        // On Windows, LOCALAPPDATA outranks this HOME/XDG fallback; remove it so the
-        // default database resolves to `default_db` on every platform.
+        // LOCALAPPDATA only locates a legacy vault; remove it so the
+        // default database is `default_db` on every platform.
         .env_remove("LOCALAPPDATA")
         .arg("doctor")
         .output()

@@ -199,32 +199,26 @@ fn help_lists_commands_without_opening_database() {
 }
 
 #[test]
-fn default_database_respects_xdg_then_home() {
-    for use_xdg in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut command = support::cli();
-        command
-            .arg("outcomes")
-            .env("HOME", dir.path())
-            .env_remove("XDG_DATA_HOME")
-            // On Windows, LOCALAPPDATA takes priority over this XDG/HOME fallback;
-            // remove it so this test exercises the fallback regardless of platform.
-            .env_remove("LOCALAPPDATA");
-        let base = if use_xdg {
-            let base = dir.path().join("xdg data");
-            command.env("XDG_DATA_HOME", &base);
-            base
-        } else {
-            dir.path().join(".local/share")
-        };
-        let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(base.join("skillvolution/skills.db").exists());
-    }
+fn default_database_lives_in_dot_skillvolution_whatever_xdg_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = support::cli()
+        .arg("outcomes")
+        .env("HOME", dir.path())
+        .env("XDG_DATA_HOME", dir.path().join("xdg data"))
+        // On Windows, LOCALAPPDATA only matters for finding a legacy vault; USERPROFILE
+        // and SKILLVOLUTION_DB must not point at the real user either.
+        .env_remove("LOCALAPPDATA")
+        .env_remove("USERPROFILE")
+        .env_remove("SKILLVOLUTION_DB")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.path().join(".skillvolution/skills.db").exists());
+    assert!(!dir.path().join("xdg data").exists());
 }
 
 #[test]
@@ -271,11 +265,10 @@ fn default_database_keeps_using_a_legacy_home_vault_on_windows() {
 }
 
 #[test]
-fn setup_without_project_defaults_bin_and_xdg_database_globally() {
+fn setup_without_project_defaults_bin_and_dot_skillvolution_database_globally() {
     // `setup` without `--project` now configures the user's global config instead of
     // defaulting the project to the current directory.
     let home = tempfile::tempdir().unwrap();
-    let xdg_base = home.path().join("xdg data");
     let empty_path = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
 
@@ -292,10 +285,10 @@ fn setup_without_project_defaults_bin_and_xdg_database_globally() {
         .arg("claude-code")
         .current_dir(workspace.path())
         .env("HOME", home.path())
-        .env("XDG_DATA_HOME", &xdg_base)
-        // LOCALAPPDATA outranks XDG_DATA_HOME on Windows; remove it so this
-        // test's expected database path holds on every platform.
+        .env_remove("XDG_DATA_HOME")
         .env_remove("LOCALAPPDATA")
+        .env_remove("USERPROFILE")
+        .env_remove("SKILLVOLUTION_DB")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env("PATH", empty_path.path())
         .output()
@@ -312,10 +305,10 @@ fn setup_without_project_defaults_bin_and_xdg_database_globally() {
         .unwrap();
     // --bin defaulted to this test's own binary, canonicalized.
     assert!(command.contains(canonical_bin.to_str().unwrap()));
-    // --db defaulted to $XDG_DATA_HOME/skillvolution/skills.db. Two joins, not one
-    // string with an embedded `/`: Windows keeps that `/` literally, while the app's
-    // own path rebuilds the value component-by-component and gets `\`.
-    let db_path = xdg_base.join("skillvolution").join("skills.db");
+    // --db defaulted to ~/.skillvolution/skills.db. Two joins, not one string with an
+    // embedded `/`: Windows keeps that `/` literally, while the app's own path rebuilds
+    // the value component-by-component and gets `\`.
+    let db_path = home.path().join(".skillvolution").join("skills.db");
     assert!(command.contains(db_path.to_str().unwrap()));
     assert!(db_path.is_file(), "setup must initialize the database");
 }

@@ -388,3 +388,128 @@ fn relocating_the_default_vault_tells_how_to_point_the_cli_at_the_new_one() {
     );
     assert!(!from.exists());
 }
+
+// --- default path: ~/.skillvolution and the global config ---------------------------
+
+/// A command whose HOME is `home` and which cannot see the real user's XDG, Windows or
+/// vault variables: with HOME alone, XDG_DATA_HOME would still point at the real vault.
+fn in_home(home: &Path) -> Command {
+    let mut command = bin();
+    command
+        .env("HOME", home)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("LOCALAPPDATA")
+        .env_remove("USERPROFILE")
+        .env_remove("SKILLVOLUTION_DB");
+    command
+}
+
+fn legacy_db(home: &Path) -> PathBuf {
+    home.join(".local/share/skillvolution/skills.db")
+}
+
+fn new_db(home: &Path) -> PathBuf {
+    home.join(".skillvolution/skills.db")
+}
+
+fn config_file(home: &Path) -> PathBuf {
+    home.join(".skillvolution/config.toml")
+}
+
+#[test]
+fn a_fresh_install_puts_the_vault_in_dot_skillvolution() {
+    let home = tempfile::tempdir().unwrap();
+
+    assert_success(&in_home(home.path()).arg("export").output().unwrap());
+    assert!(new_db(home.path()).is_file());
+    assert!(!legacy_db(home.path()).exists());
+}
+
+#[test]
+fn an_existing_legacy_vault_is_kept_and_recorded_in_the_config() {
+    let home = tempfile::tempdir().unwrap();
+    publish(&legacy_db(home.path()), "legacy-skill");
+
+    let output = in_home(home.path())
+        .args(["search", "legacy", "--json"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("legacy-skill"));
+    let config = skillvolution::config::load(&config_file(home.path())).unwrap();
+    assert_eq!(config.vault, Some(legacy_db(home.path())));
+    assert!(!new_db(home.path()).exists());
+}
+
+#[test]
+fn the_config_vault_wins_over_the_default() {
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = home.path().join("elsewhere.db");
+    skillvolution::config::set_vault(&config_file(home.path()), &elsewhere).unwrap();
+
+    assert_success(&in_home(home.path()).arg("export").output().unwrap());
+    assert!(elsewhere.is_file());
+    assert!(!new_db(home.path()).exists());
+}
+
+#[test]
+fn skillvolution_db_still_wins_over_the_config() {
+    let home = tempfile::tempdir().unwrap();
+    let from_config = home.path().join("a.db");
+    let from_env = home.path().join("b.db");
+    skillvolution::config::set_vault(&config_file(home.path()), &from_config).unwrap();
+
+    let output = in_home(home.path())
+        .arg("export")
+        .env("SKILLVOLUTION_DB", &from_env)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert!(from_env.is_file());
+    assert!(!from_config.exists());
+}
+
+#[test]
+fn the_new_vault_wins_when_both_exist_and_the_config_is_untouched() {
+    let home = tempfile::tempdir().unwrap();
+    publish(&legacy_db(home.path()), "legacy-skill");
+    publish(&new_db(home.path()), "new-skill");
+
+    let output = in_home(home.path())
+        .args(["search", "skill", "--json"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("new-skill"), "{stdout}");
+    assert!(!stdout.contains("legacy-skill"), "{stdout}");
+    assert!(!config_file(home.path()).exists());
+}
+
+#[test]
+fn a_broken_config_fails_without_creating_a_vault() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".skillvolution")).unwrap();
+    fs::write(config_file(home.path()), "vault = [").unwrap();
+
+    let output = in_home(home.path()).arg("export").output().unwrap();
+    assert_failure(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("config.toml"), "{stderr}");
+    assert!(!new_db(home.path()).exists());
+    assert!(!legacy_db(home.path()).exists());
+}
+
+#[test]
+fn without_home_the_userprofile_directory_is_used() {
+    let home = tempfile::tempdir().unwrap();
+
+    let output = in_home(home.path())
+        .arg("export")
+        .env_remove("HOME")
+        .env("USERPROFILE", home.path())
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert!(new_db(home.path()).is_file());
+}

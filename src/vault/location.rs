@@ -109,18 +109,47 @@ fn unescape_octal(text: &str) -> String {
     out
 }
 
-/// `SKILLVOLUTION_DB` when set to a nonempty value (a `--db` flag still wins; callers only
-/// reach here without one). It is left as-is, so a relative value resolves against the
-/// current directory like `--db` does. Otherwise, on Windows,
+/// The vault used when no `--db` flag is given (callers only reach here without one), in
+/// order: `SKILLVOLUTION_DB` when nonempty (left as-is, so a relative value resolves against
+/// the current directory like `--db` does); `vault` in `~/.skillvolution/config.toml`;
+/// `~/.skillvolution/skills.db` when it exists; a vault at the pre-config default
+/// ([`legacy_database`]), which is adopted by recording its path in the config; else
+/// `~/.skillvolution/skills.db`, to be created.
+pub fn default_database() -> Result<PathBuf> {
+    if let Some(db) = std::env::var_os("SKILLVOLUTION_DB").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(db));
+    }
+    let config_path = crate::config::config_path()?;
+    if let Some(vault) = crate::config::load(&config_path)?.vault {
+        return Ok(vault);
+    }
+    let default = crate::config::skillvolution_dir()?.join("skills.db");
+    if default.exists() {
+        return Ok(default);
+    }
+    // Existing installs stay where they are; the config pins the path so a later change
+    // to XDG_DATA_HOME can't make the vault look empty.
+    if let Ok(legacy) = legacy_database()
+        && legacy.exists()
+    {
+        if let Err(e) = crate::config::set_vault(&config_path, &legacy) {
+            eprintln!(
+                "warning: could not record the vault path in {}: {e:#}",
+                config_path.display()
+            );
+        }
+        return Ok(legacy);
+    }
+    Ok(default)
+}
+
+/// Where earlier releases kept the vault by default. On Windows,
 /// `%LOCALAPPDATA%\skillvolution\skills.db` (falling back to the logic below if
 /// `LOCALAPPDATA` is unset, or when only the path below already holds a vault).
 /// Elsewhere, `$XDG_DATA_HOME/skillvolution/skills.db` when `XDG_DATA_HOME` is an
 /// absolute, nonempty path; otherwise `$HOME/.local/share/skillvolution/skills.db`
 /// (`$USERPROFILE` if `$HOME` is unset).
-pub fn default_database() -> Result<PathBuf> {
-    if let Some(db) = std::env::var_os("SKILLVOLUTION_DB").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(db));
-    }
+fn legacy_database() -> Result<PathBuf> {
     let nonempty_env = |name| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
