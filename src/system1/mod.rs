@@ -193,6 +193,30 @@ impl Client {
     }
 }
 
+/// Asks a running daemon to exit and waits until its socket is gone. Returns whether one was
+/// running. No version check: this must also stop a daemon left over from another version.
+pub fn shutdown_daemon(timeout: Duration) -> Result<bool> {
+    let deadline = Instant::now() + timeout;
+    let Ok(stream) = open_stream() else {
+        return Ok(false);
+    };
+    let mut client = Client {
+        stream: BufReader::new(stream),
+        ready: false,
+    };
+    match client.ask(&Request::Shutdown, deadline)? {
+        Response::Bye => {}
+        other => bail!("unexpected answer to shutdown: {other:?}"),
+    }
+    while open_stream().is_ok() {
+        if Instant::now() >= deadline {
+            bail!("the System 1 daemon did not exit in time");
+        }
+        sleep(POLL);
+    }
+    Ok(true)
+}
+
 fn texts_for(hashes: &[String], items: &[(ItemRef, String)]) -> Result<Vec<ItemText>> {
     let by_hash: HashMap<&str, &str> = items
         .iter()

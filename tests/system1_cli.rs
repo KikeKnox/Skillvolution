@@ -4,11 +4,11 @@
 mod system1_common;
 
 use std::{
-    process::Stdio,
+    process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
-use system1_common::{Home, daemon_binary};
+use system1_common::Home;
 
 #[test]
 fn install_from_a_local_binary_enables_system1() {
@@ -84,44 +84,91 @@ fn remove_deletes_the_system1_dir_and_leaves_the_vault() {
     assert_eq!(std::fs::read_to_string(vault).unwrap(), "vault");
 }
 
+fn status(home: &Home) -> String {
+    let output = home
+        .skillvolution()
+        .args(["system1", "status"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Starts the installed daemon directly, with a grace long enough to outlive the test body,
+/// and returns once `status` sees it.
+fn start_daemon(home: &Home) -> Child {
+    let mut serve = Command::new(home.system1_dir().join("bin/skillvolution-system1"));
+    home.isolate(&mut serve)
+        .env("SKILLVOLUTION_SYSTEM1_GRACE_MS", "60000")
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    let daemon = serve.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !status(home).contains("daemon: running") {
+        assert!(Instant::now() < deadline, "the daemon never answered");
+        sleep(Duration::from_millis(50));
+    }
+    daemon
+}
+
+fn assert_exits(daemon: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while daemon.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = daemon.kill();
+            panic!("the daemon is still running");
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn status_reports_a_running_daemon() {
     let home = Home::new();
     home.install();
-    let status = || {
-        let output = home
-            .skillvolution()
-            .args(["system1", "status"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let before = status();
+    let before = status(&home);
     assert!(
         before.contains("installed: yes") && before.contains("daemon: not running"),
         "{before}"
     );
 
-    let mut serve = std::process::Command::new(daemon_binary());
-    home.isolate(&mut serve)
-        .arg("serve")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    let mut daemon = serve.spawn().unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let running = loop {
-        let text = status();
-        if text.contains("daemon: running") || Instant::now() >= deadline {
-            break text;
-        }
-        sleep(Duration::from_millis(50));
-    };
+    let mut daemon = start_daemon(&home);
+    let running = status(&home);
     let _ = daemon.kill();
     let _ = daemon.wait();
+    assert!(running.contains("model verified: yes"), "{running}");
+}
+
+#[test]
+fn remove_stops_a_running_daemon() {
+    let home = Home::new();
+    home.install();
+    let mut daemon = start_daemon(&home);
+
     assert!(
-        running.contains("daemon: running") && running.contains("model verified: yes"),
-        "{running}"
+        home.skillvolution()
+            .args(["system1", "remove"])
+            .status()
+            .unwrap()
+            .success()
     );
+
+    assert_exits(&mut daemon);
+    assert!(!home.system1_dir().exists());
+}
+
+#[test]
+fn install_over_a_running_daemon_restarts_nothing_until_next_use() {
+    let home = Home::new();
+    home.install();
+    let mut old = start_daemon(&home);
+
+    home.install();
+
+    assert_exits(&mut old);
+    assert!(status(&home).contains("daemon: not running"));
+    let mut next = start_daemon(&home);
+    let _ = next.kill();
+    let _ = next.wait();
 }

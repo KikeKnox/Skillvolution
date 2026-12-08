@@ -274,3 +274,18 @@ fn two_concurrent_starts_leave_exactly_one_daemon() {
     assert!(survivor.status().is_none(), "no daemon is left");
     assert_eq!(home.connect().hello(), welcome());
 }
+
+#[test]
+fn shutdown_stops_the_daemon_even_with_other_clients_connected() {
+    let home = Home::new();
+    let mut daemon = home.serve(LONG_GRACE_MS);
+    let mut other = home.connect();
+    assert_eq!(other.hello(), welcome());
+
+    assert_eq!(home.connect().ask(&Request::Shutdown), Response::Bye);
+
+    let status = daemon.wait_exit();
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
+    #[cfg(unix)]
+    assert!(!home.socket().exists(), "the socket file was left behind");
+}

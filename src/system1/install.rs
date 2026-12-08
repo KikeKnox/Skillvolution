@@ -1,7 +1,7 @@
 //! `system1 install` and `system1 remove`: put the daemon binary and its model under
 //! `~/.skillvolution/system1/`, or take them away. The vault is never touched.
 
-use super::{BINARY, binary_path};
+use super::{BINARY, binary_path, shutdown_daemon};
 use crate::config;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -18,10 +18,13 @@ const RELEASES: &str = "https://github.com/KikeKnox/Skillvolution/releases/downl
 const TARGET: &str = env!("TARGET");
 const ARCHIVE_EXT: &str = if cfg!(windows) { "zip" } else { "tar.xz" };
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Installs the daemon binary, from `from` or from this version's release, has it download
 /// and verify the model, and enables System 1.
 pub fn install(from: Option<&Path>) -> Result<()> {
+    // A daemon running the old binary would keep serving it, and Windows cannot replace it.
+    shutdown_daemon(SHUTDOWN_TIMEOUT)?;
     let target = binary_path()?;
     let dir = target.parent().expect("the binary path has a parent");
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -44,18 +47,15 @@ pub fn install(from: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Deletes `~/.skillvolution/system1/` and disables System 1. A running daemon is not
-/// signalled: its socket file goes with the directory, and it exits when its last client
-/// leaves and the grace period ends.
+/// Stops the daemon if one runs, deletes `~/.skillvolution/system1/` and disables System 1.
 pub fn remove() -> Result<()> {
+    shutdown_daemon(SHUTDOWN_TIMEOUT)?;
     let dir = system1_dir()?;
     match fs::remove_dir_all(&dir) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
-            return Err(err).with_context(|| {
-                format!("remove {} (is the daemon still running?)", dir.display())
-            });
+            return Err(err).with_context(|| format!("remove {}", dir.display()));
         }
     }
     config::set_system1_enabled(&config::config_path()?, false)?;

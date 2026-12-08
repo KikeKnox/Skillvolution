@@ -36,6 +36,8 @@ pub enum Request {
     Texts {
         texts: Vec<ItemText>,
     },
+    /// Asks the daemon to exit, whoever else is connected.
+    Shutdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,4 +57,6 @@ pub enum Response {
     Error {
         message: String,
     },
+    /// The answer to `Shutdown`; the daemon exits right after sending it.
+    Bye,
 }

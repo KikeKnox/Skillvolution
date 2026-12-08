@@ -32,7 +32,7 @@ pub trait ItemScorer: Send + Sync {
     fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>>;
 }
 
-/// Serves until no client has been connected for `grace`. Returns at once if another daemon
+/// Serves until no client has been connected for `grace`, or a client sends `Shutdown`. Returns at once if another daemon
 /// already answers on the socket.
 pub fn serve(scorer: Box<dyn ItemScorer>, grace: Duration) -> Result<()> {
     let socket = paths::socket_name()?;
@@ -47,7 +47,7 @@ pub fn serve(scorer: Box<dyn ItemScorer>, grace: Duration) -> Result<()> {
     let connections = Arc::new(Connections::default());
     let accepted = Arc::clone(&connections);
     thread::spawn(move || accept(&listener, &scorer, &accepted));
-    connections.wait_idle(grace);
+    connections.wait_until_done(grace);
 
     // So the next start binds at once instead of first probing a stale file.
     #[cfg(unix)]
@@ -131,16 +131,17 @@ fn accept(listener: &Listener, scorer: &Arc<dyn ItemScorer>, connections: &Arc<C
         };
         // Counted before the thread starts, so the grace period cannot end in between.
         let open = connections.open();
+        let connections = Arc::clone(connections);
         let scorer = Arc::clone(scorer);
         thread::spawn(move || {
             let _open = open;
             // A broken connection only ends that client's session.
-            let _ = handle(&stream, scorer.as_ref());
+            let _ = handle(&stream, scorer.as_ref(), &connections);
         });
     }
 }
 
-fn handle(stream: &Stream, scorer: &dyn ItemScorer) -> Result<()> {
+fn handle(stream: &Stream, scorer: &dyn ItemScorer, connections: &Connections) -> Result<()> {
     let mut reader = BufReader::new(stream);
     let mut pending = None;
     let mut line = String::new();
@@ -153,6 +154,10 @@ fn handle(stream: &Stream, scorer: &dyn ItemScorer) -> Result<()> {
         };
         line.clear();
         send(stream, &response)?;
+        if response == Response::Bye {
+            connections.stop();
+            break;
+        }
     }
     Ok(())
 }
@@ -166,6 +171,7 @@ fn answer(request: Request, scorer: &dyn ItemScorer, pending: &mut Pending) -> R
             version: crate::VERSION.into(),
             ready: scorer.ready(),
         },
+        Request::Shutdown => Response::Bye,
         Request::Score { query, items } => score(query, items, scorer, pending),
         Request::Texts { texts } => {
             scorer.add_texts(texts);
@@ -198,31 +204,47 @@ fn score(
     }
 }
 
-/// The number of open connections, and a signal whenever it changes.
+/// The number of open connections and whether a client asked to stop, with a signal whenever
+/// either changes.
 #[derive(Default)]
 struct Connections {
-    open: Mutex<usize>,
+    state: Mutex<State>,
     changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    open: usize,
+    stop: bool,
 }
 
 impl Connections {
     fn open(self: &Arc<Self>) -> OpenConnection {
-        *self.open.lock().unwrap() += 1;
+        self.state.lock().unwrap().open += 1;
         self.changed.notify_all();
         OpenConnection(Arc::clone(self))
     }
 
-    /// Returns once no connection has been open for `grace`. Any change restarts the wait.
-    fn wait_idle(&self, grace: Duration) {
-        let mut open = self.open.lock().unwrap();
+    fn stop(&self) {
+        self.state.lock().unwrap().stop = true;
+        self.changed.notify_all();
+    }
+
+    /// Returns once asked to stop, or once no connection has been open for `grace`. Any
+    /// change restarts the wait.
+    fn wait_until_done(&self, grace: Duration) {
+        let mut state = self.state.lock().unwrap();
         loop {
-            if *open > 0 {
-                open = self.changed.wait(open).unwrap();
+            if state.stop {
+                return;
+            }
+            if state.open > 0 {
+                state = self.changed.wait(state).unwrap();
                 continue;
             }
-            let (guard, wait) = self.changed.wait_timeout(open, grace).unwrap();
-            open = guard;
-            if wait.timed_out() && *open == 0 {
+            let (guard, wait) = self.changed.wait_timeout(state, grace).unwrap();
+            state = guard;
+            if wait.timed_out() && state.open == 0 {
                 return;
             }
         }
@@ -234,7 +256,7 @@ struct OpenConnection(Arc<Connections>);
 
 impl Drop for OpenConnection {
     fn drop(&mut self) {
-        *self.0.open.lock().unwrap() -= 1;
+        self.0.state.lock().unwrap().open -= 1;
         self.0.changed.notify_all();
     }
 }
