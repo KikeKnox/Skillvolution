@@ -26,7 +26,8 @@ const BINARY: &str = if cfg!(windows) {
 } else {
     "skillvolution-system1"
 };
-/// How often `connect_or_spawn` retries while a freshly started daemon binds its socket.
+/// How often `connect_or_spawn` retries while a freshly started daemon binds its socket, and
+/// `wait_ready` while its model loads.
 const POLL: Duration = Duration::from_millis(25);
 
 /// Where `install` puts the daemon binary: `~/.skillvolution/system1/bin/`.
@@ -63,7 +64,7 @@ pub fn status() -> Result<()> {
     println!("installed: {}", yes_no(installed));
     println!("enabled: {}", yes_no(enabled));
     match Client::connect(Duration::from_secs(2)) {
-        Ok(mut client) => {
+        Ok(client) => {
             println!("daemon: running");
             // The daemon is ready only once its model passed verification.
             println!("model verified: {}", yes_no(client.ready()));
@@ -119,14 +120,17 @@ impl Client {
             stream: BufReader::new(stream),
             ready: false,
         };
+        client.ready = client.hello(deadline)?;
+        Ok(client)
+    }
+
+    /// Says hello and returns whether the daemon's model is loaded.
+    fn hello(&mut self, deadline: Instant) -> Result<bool> {
         let hello = Request::Hello {
             version: VERSION.into(),
         };
-        match client.ask(&hello, deadline)? {
-            Response::Welcome { version, ready } if version == VERSION => {
-                client.ready = ready;
-                Ok(client)
-            }
+        match self.ask(&hello, deadline)? {
+            Response::Welcome { version, ready } if version == VERSION => Ok(ready),
             Response::Welcome { version, .. } => {
                 bail!("the System 1 daemon is v{version} but this is v{VERSION}")
             }
@@ -134,20 +138,34 @@ impl Client {
         }
     }
 
-    /// Whether the daemon's model is loaded, as of the handshake.
-    pub fn ready(&mut self) -> bool {
+    /// Whether the daemon's model is loaded, as of the last hello.
+    pub fn ready(&self) -> bool {
         self.ready
+    }
+
+    /// Whether the daemon's model is loaded, asking again every `POLL` until `deadline` while
+    /// it loads. A loaded model stays loaded, so from then on this costs no round trip.
+    pub fn wait_ready(&mut self, deadline: Instant) -> Result<bool> {
+        while !self.ready {
+            if Instant::now() + POLL >= deadline {
+                return Ok(false);
+            }
+            sleep(POLL);
+            self.ready = self.hello(deadline)?;
+        }
+        Ok(true)
     }
 
     /// Scores `items` against `query`: `(id, score)` in the order of `items`. Each item comes
     /// with its text, which is sent only if the daemon does not have it yet. `timeout` covers
-    /// the whole call.
+    /// the whole call. `None` when the daemon answered but cannot score now (its model is not
+    /// loaded, or other texts are still being embedded): the connection stays usable.
     pub fn score(
         &mut self,
         query: &str,
         items: &[(ItemRef, String)],
         timeout: Duration,
-    ) -> Result<Vec<(String, f32)>> {
+    ) -> Result<Option<Vec<(String, f32)>>> {
         let deadline = Instant::now() + timeout;
         let refs = items.iter().map(|(item, _)| item.clone()).collect();
         let request = Request::Score {
@@ -160,8 +178,8 @@ impl Client {
             response = self.ask(&Request::Texts { texts }, deadline)?;
         }
         match response {
-            Response::Scores { scores } => Ok(scores),
-            Response::Error { message } => bail!("the System 1 daemon failed: {message}"),
+            Response::Scores { scores } => Ok(Some(scores)),
+            Response::Error { .. } => Ok(None),
             other => bail!("unexpected answer to score: {other:?}"),
         }
     }

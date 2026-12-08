@@ -74,6 +74,10 @@ impl Server {
     /// The skills System 1 scores at or above `THRESHOLD`, or `None` to search lexically.
     fn skills_by_system1(&mut self, args: &SearchArgs) -> Result<Option<Value>> {
         let (limit, offset) = page_bounds(args.limit, args.offset)?;
+        let deadline = Instant::now() + TIMEOUT;
+        if !self.system1_ready(deadline) {
+            return Ok(None);
+        }
         let project = self.project.as_deref();
         let visible = self.vault.all_visible(project, "skill")?;
         let visible = if visible.len() > MAX_CANDIDATES {
@@ -81,8 +85,8 @@ impl Server {
         } else {
             visible
         };
-        let items = self.items_of(visible.iter())?;
-        let Some(scores) = self.system1_scores(&args.query, &items) else {
+        let items = self.items_of(visible.iter());
+        let Some(scores) = self.system1_scores(&args.query, &items, deadline) else {
             return Ok(None);
         };
         let mut by_id: HashMap<String, SkillMetadata> = visible
@@ -115,9 +119,13 @@ impl Server {
 
     /// The vault agents System 1 scores at or above `THRESHOLD`, or `None` to search lexically.
     fn agents_by_system1(&mut self, args: &SearchArgs) -> Result<Option<Value>> {
+        let deadline = Instant::now() + TIMEOUT;
+        if !self.system1_ready(deadline) {
+            return Ok(None);
+        }
         let visible = self.vault.all_visible(self.project.as_deref(), "agent")?;
-        let items = self.items_of(visible.iter())?;
-        let Some(scores) = self.system1_scores(&args.query, &items) else {
+        let items = self.items_of(visible.iter());
+        let Some(scores) = self.system1_scores(&args.query, &items, deadline) else {
             return Ok(None);
         };
         mcp_agents::search_scored(
@@ -179,46 +187,65 @@ impl Server {
         Ok(best)
     }
 
-    /// What the daemon scores for each of `entries`: its text and the hash of that text.
+    /// What the daemon scores for each of `entries`: its text and the hash of that text. An
+    /// entry that can no longer be read (deprecated since the listing) is left out.
     fn items_of<'a>(
         &self,
         entries: impl Iterator<Item = &'a SkillMetadata>,
-    ) -> Result<Vec<(ItemRef, String)>> {
+    ) -> Vec<(ItemRef, String)> {
         entries
-            .map(|entry| {
-                let view =
-                    self.vault
-                        .get(&entry.id, Some(entry.version), self.project.as_deref())?;
-                Ok(item_of(&view))
+            .filter_map(|entry| {
+                let view = self
+                    .vault
+                    .get(&entry.id, Some(entry.version), self.project.as_deref())
+                    .ok()?;
+                Some(item_of(&view))
             })
             .collect()
     }
 
+    /// Whether System 1 can score now: enabled, connected, and its model loaded, waiting for
+    /// the model until `deadline`. Reads the config on every call: disabling System 1 drops
+    /// the connection. Otherwise only a broken connection is dropped (the next search opens
+    /// another): one to a daemon still loading is kept, so the daemon stays alive and a
+    /// later search finds it ready.
+    fn system1_ready(&mut self, deadline: Instant) -> bool {
+        if !system1::is_enabled() {
+            self.system1 = None;
+            return false;
+        }
+        if self.system1.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.system1 = Client::connect_or_spawn(left).ok();
+        }
+        let Some(client) = self.system1.as_mut() else {
+            return false;
+        };
+        match client.wait_ready(deadline) {
+            Ok(ready) => ready,
+            Err(_) => {
+                self.system1 = None;
+                false
+            }
+        }
+    }
+
     /// `(id, score)` for the items at or above `THRESHOLD`, best first, with the score
-    /// rounded to 3 decimals; `None` when System 1 cannot answer now. Reads the config on
-    /// every call: disabling System 1 drops the connection, and a broken one is reopened by
-    /// the next search.
+    /// rounded to 3 decimals; `None` when System 1 cannot answer by `deadline`. Call after
+    /// `system1_ready`.
     fn system1_scores(
         &mut self,
         query: &str,
         items: &[(ItemRef, String)],
+        deadline: Instant,
     ) -> Option<Vec<(String, f64)>> {
-        if !system1::is_enabled() {
-            self.system1 = None;
-            return None;
-        }
-        let deadline = Instant::now() + TIMEOUT;
-        if self.system1.is_none() {
-            self.system1 = connect();
-        }
         let client = self.system1.as_mut()?;
-        if !client.ready() {
-            self.system1 = None;
-            return None;
-        }
         let left = deadline.saturating_duration_since(Instant::now());
         let scores = match client.score(query, items, left) {
-            Ok(scores) => scores,
+            Ok(Some(scores)) => scores,
+            // The daemon cannot score yet, for instance while it embeds the texts another
+            // search sent: lexical this time, same connection next time.
+            Ok(None) => return None,
             Err(_) => {
                 self.system1 = None;
                 return None;

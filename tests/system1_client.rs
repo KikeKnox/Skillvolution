@@ -31,15 +31,24 @@ fn the_client_spawns_the_daemon_once_and_scores() {
     let mut first = Client::connect_or_spawn(TIMEOUT).unwrap();
     assert!(first.ready());
     let items = [item("a", "rust async runtime"), item("b", "cooking pasta")];
-    let scores = first.score("rust runtime", &items, TIMEOUT).unwrap();
+    let scores = first
+        .score("rust runtime", &items, TIMEOUT)
+        .unwrap()
+        .unwrap();
     assert_eq!(scores, vec![("a".to_string(), 1.0), ("b".to_string(), 0.0)]);
     // The texts are cached by hash now, so the second score needs no round trip for them.
-    assert_eq!(first.score("pasta", &items, TIMEOUT).unwrap()[1].1, 1.0);
+    assert_eq!(
+        first.score("pasta", &items, TIMEOUT).unwrap().unwrap()[1].1,
+        1.0
+    );
 
     // With the binary gone nothing can be spawned, so this only works by reusing the daemon.
     std::fs::remove_dir_all(home.system1_dir().join("bin")).unwrap();
     let mut second = Client::connect_or_spawn(TIMEOUT).unwrap();
-    assert_eq!(second.score("pasta", &items, TIMEOUT).unwrap()[1].1, 1.0);
+    assert_eq!(
+        second.score("pasta", &items, TIMEOUT).unwrap().unwrap()[1].1,
+        1.0
+    );
 }
 
 #[test]

@@ -55,8 +55,18 @@ impl Setup {
     }
 
     fn serve(&self) -> Mcp {
+        self.serve_with_model_loading_for(Duration::ZERO)
+    }
+
+    /// Starts the MCP server; a daemon it starts takes `loading` to become ready, as the real
+    /// one does while it verifies and loads the model.
+    fn serve_with_model_loading_for(&self, loading: Duration) -> Mcp {
         let mut command = self.home.skillvolution();
         command
+            .env(
+                "SKILLVOLUTION_SYSTEM1_FAKE_READY_MS",
+                loading.as_millis().to_string(),
+            )
             .args([
                 "--db",
                 self.db.to_str().unwrap(),
@@ -271,6 +281,34 @@ fn a_dead_daemon_falls_back_to_lexical_within_two_seconds() {
     );
 
     // The next search reconnects, starting the daemon again.
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+}
+
+#[test]
+fn the_first_search_after_the_model_loaded_uses_system1() {
+    // The server connects at start, while the daemon's model is still loading.
+    let setup = setup_with_three_skills();
+    let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(1_000));
+    std::thread::sleep(Duration::from_millis(1_500));
+
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+}
+
+#[test]
+fn a_search_while_the_model_loads_is_lexical_and_keeps_the_daemon() {
+    let setup = setup_with_three_skills();
+    let started = Instant::now();
+    let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(3_000));
+
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "lexical");
+    assert!(started.elapsed() < Duration::from_millis(3_000));
+
+    // Had the server dropped its connection, the daemon would have left after its 1 s grace
+    // and the next search would start a new one, loading for another 3 s.
+    std::thread::sleep(Duration::from_millis(4_000).saturating_sub(started.elapsed()));
     let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
     assert_eq!(page["engine"], "system1");
 }
