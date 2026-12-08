@@ -408,7 +408,10 @@ Configures AI clients to use the vault, or removes that configuration. See
 - `--bin PATH`: binary path recorded in the written configs; defaults to the currently
   running executable. The path is made absolute without resolving symlinks, so a
   package-manager symlink stays stable across upgrades.
-- `--db PATH`: database path recorded in the written configs.
+- `--db PATH`: database path recorded in the written configs. Global setup also records
+  it as `vault` in `~/.skillvolution/config.toml` unless it is the default path, so CLI
+  commands without `--db` use it too. Nothing is written to the config when
+  `SKILLVOLUTION_DB` chose the path, nor by `--project`.
 - `--remove`: undo the configuration, keeping every entry setup doesn't own (see
   [guide.md](guide.md#uninstall) for what is kept). With `--client`, only those
   clients are touched; without it, every client that has something to remove.
@@ -714,9 +717,9 @@ path (re-registering Claude Code's MCP server via the `claude` CLI), performs a
 best-effort WAL checkpoint, and renames the old file to `<path>.relocated.bak` along
 with any `-wal`/`-shm` sidecars (renamed to `.relocated.bak-wal`/`.relocated.bak-shm`
 so they're found if the backup is opened later; nothing is ever deleted). Project-level
-installs are untouched — rerun `setup --project DIR` for them. When the CLI's default
-vault was relocated, a hint is printed so you can update `SKILLVOLUTION_DB` in your
-shell profile.
+installs are untouched — rerun `setup --project DIR` for them. When the vault the
+CLI uses was relocated, `vault` in `~/.skillvolution/config.toml` is updated to the new
+path.
 
 ```bash
 NOTE: close running AI client sessions: their MCP servers and hooks keep the old
@@ -725,7 +728,7 @@ skillvolution relocate ~/vaults/skills.db
 # Relocated the vault to /home/you/vaults/skills.db.
 # Repointed OpenCode to /home/you/vaults/skills.db.
 # The old vault was kept as a backup at /home/you/.local/share/skillvolution/skills.db.relocated.bak.
-# Note: CLI commands without --db still resolve to the old path. Set SKILLVOLUTION_DB=/home/you/vaults/skills.db in your shell profile (or pass --db) so they use the new vault; AI clients are already repointed.
+# CLI commands without --db now use /home/you/vaults/skills.db (recorded in /home/you/.skillvolution/config.toml).
 ```
 
 Agent checks (warn-only, except the promotion fix above) run over managed agent files in the global and current

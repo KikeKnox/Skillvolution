@@ -498,7 +498,7 @@ fn a_relocated_default_vault_warns_that_the_cli_still_uses_the_default() {
     assert_success(&output);
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("[warn] vault: relocated"), "{stdout}");
-    assert!(stdout.contains("SKILLVOLUTION_DB"), "{stdout}");
+    assert!(stdout.contains("config.toml"), "{stdout}");
     assert!(!default_db.exists());
 }
 

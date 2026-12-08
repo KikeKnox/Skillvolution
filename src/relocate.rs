@@ -1,6 +1,7 @@
 //! `skillvolution relocate`: moves the vault database to a new local path and
 //! points every configured client at it.
 
+use crate::config;
 use crate::setup::{
     Change, ClientKind, Edit, Scope, absolutize, configured_bin, register_claude_code_mcp,
     write_all,
@@ -71,14 +72,29 @@ pub fn run(from: &Path, to: &Path) -> Result<()> {
         backup.display()
     );
     if cli_uses_from {
-        println!(
-            "Note: CLI commands without --db still resolve to the old path. Set \
-             SKILLVOLUTION_DB={} in your shell profile (or pass --db) so they use the new \
-             vault; AI clients are already repointed.",
-            to.display()
-        );
+        match record_in_config(&to) {
+            Ok(config) => println!(
+                "CLI commands without --db now use {} (recorded in {}).",
+                to.display(),
+                config.display()
+            ),
+            Err(error) => println!(
+                "Note: could not update the config ({error:#}), so CLI commands without --db \
+                 still resolve to the old path. Set vault in ~/.skillvolution/config.toml, or \
+                 SKILLVOLUTION_DB={} in your shell profile (or pass --db); AI clients are \
+                 already repointed.",
+                to.display()
+            ),
+        }
     }
     Ok(())
+}
+
+/// Points the global config's `vault` at `to`; returns the config file written.
+fn record_in_config(to: &Path) -> Result<PathBuf> {
+    let path = config::config_path()?;
+    config::set_vault(&path, to)?;
+    Ok(path)
 }
 
 /// Confirms `to` holds exactly what `from` did — aside from the export timestamp, which

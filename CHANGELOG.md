@@ -10,6 +10,7 @@ release tooling uses the heading as the GitHub release title.
 ### Changed
 
 - The vault now defaults to `~/.skillvolution/skills.db`. An existing vault stays where it is: its path is recorded once as `vault` in `~/.skillvolution/config.toml`.
+- `relocate` and global `setup` keep `vault` in `~/.skillvolution/config.toml` in step with the vault the CLI uses, so commands without `--db` follow it.
 
 ### Fixed
 

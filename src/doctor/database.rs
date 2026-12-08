@@ -22,10 +22,11 @@ pub(super) fn vault_checks(db: &Path) -> Result<Vec<Check>> {
             checks.push(Check::warn(
                 "vault: relocated",
                 format!(
-                    "{} was relocated (old copy at {}); set SKILLVOLUTION_DB to the new path \
-                     in your shell profile, or pass --db, so CLI commands use the relocated vault",
+                    "{} was relocated (old copy at {}); set `vault` in {} (or \
+                     SKILLVOLUTION_DB, or pass --db) so CLI commands use the relocated vault",
                     db.display(),
-                    backup.display()
+                    backup.display(),
+                    crate::config::config_path()?.display()
                 ),
             ));
         }

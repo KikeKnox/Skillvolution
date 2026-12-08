@@ -3,9 +3,10 @@
 //! editing `~/.claude.json` (see `claude_cli`).
 
 use super::{
-    ClientKind, Clients, Scope, claude, hooks, prompt, record_client_versions, resolve_db,
-    write_clients,
+    ClientKind, Clients, Scope, absolutize, claude, hooks, prompt, record_client_versions,
+    resolve_db, write_clients,
 };
+use crate::config;
 use crate::vault::{self, Vault};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -22,11 +23,15 @@ pub fn run(clients: Option<Clients>, bin: &Path, db_flag: Option<PathBuf>) -> Re
 
     // The vault is created even if nothing ends up configured below (matching setup's
     // long-standing behavior of always provisioning `--db` up front).
+    let db_flag_given = db_flag.is_some();
     let db = resolve_global_db(db_flag)?;
     hooks::require_utf8(bin, "--bin")?;
     hooks::require_utf8(&db, "--db")?;
     let vault = Vault::open(&db).with_context(|| format!("open {}", db.display()))?;
     vault::warn_if_unsafe(&db);
+    if db_flag_given || !env_db_set() {
+        record_in_config_if_not_default(&db)?;
+    }
 
     if selected.is_empty() {
         return Ok(());
@@ -86,13 +91,25 @@ fn select_detected() -> Clients {
 /// first (interactively; see `prompt::choose_db_on_terminal`) before falling through to
 /// `resolve_db` for its usual validation.
 fn resolve_global_db(db_flag: Option<PathBuf>) -> Result<PathBuf> {
-    let env_db_set = std::env::var_os("SKILLVOLUTION_DB").is_some_and(|v| !v.is_empty());
-    if db_flag.is_some() || env_db_set {
+    if db_flag.is_some() || env_db_set() {
         return resolve_db(db_flag);
     }
     let default = crate::vault::default_database()?;
     let chosen = prompt::choose_db_on_terminal(&default);
     resolve_db(Some(chosen))
+}
+
+fn env_db_set() -> bool {
+    std::env::var_os("SKILLVOLUTION_DB").is_some_and(|v| !v.is_empty())
+}
+
+/// Pins `db` as the CLI's vault in the global config unless it already is the default,
+/// so commands run without `--db` keep finding the vault clients were pointed at.
+fn record_in_config_if_not_default(db: &Path) -> Result<()> {
+    if db == absolutize(&vault::default_database()?)? {
+        return Ok(());
+    }
+    config::set_vault(&config::config_path()?, db)
 }
 
 /// The line printed once a client's global files are written.

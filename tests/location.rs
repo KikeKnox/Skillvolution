@@ -171,6 +171,12 @@ impl Env {
             .env("APPDATA", self.home.path().join("AppData"))
             .env("XDG_CONFIG_HOME", &self.xdg_config)
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            // Without these, the CLI could read the real user's config or vault.
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("LOCALAPPDATA")
+            .env_remove("USERPROFILE")
+            .env_remove("SKILLVOLUTION_DB")
             .env("PATH", &self.bin_dir)
             .env("SKILLVOLUTION_NO_INPUT", "1")
             // Outside any git repo, so the project-install warning never fires.
@@ -362,7 +368,7 @@ fn relocate_with_a_malformed_client_config_fails_before_copying() {
 }
 
 #[test]
-fn relocating_the_default_vault_tells_how_to_point_the_cli_at_the_new_one() {
+fn relocating_the_default_vault_tells_that_the_config_now_points_at_the_new_one() {
     let env = Env::new();
     let from = env.home_real.join(".local/share/skillvolution/skills.db");
     let to = env.home_real.join("moved/vault.sqlite3");
@@ -382,10 +388,7 @@ fn relocating_the_default_vault_tells_how_to_point_the_cli_at_the_new_one() {
         stdout.contains("close running AI client sessions"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains(&format!("SKILLVOLUTION_DB={}", to.display())),
-        "{stdout}"
-    );
+    assert!(stdout.contains("config.toml"), "{stdout}");
     assert!(!from.exists());
 }
 
@@ -512,4 +515,113 @@ fn without_home_the_userprofile_directory_is_used() {
         .unwrap();
     assert_success(&output);
     assert!(new_db(home.path()).is_file());
+}
+
+// --- relocate and global setup keep the config's vault in step ----------------------
+
+fn config_vault(home: &Path) -> Option<PathBuf> {
+    skillvolution::config::load(&config_file(home))
+        .unwrap()
+        .vault
+}
+
+#[test]
+fn relocating_the_vault_the_config_points_at_updates_the_config() {
+    let env = Env::new();
+    let a = env.home_real.join("a.db");
+    let b = env.home_real.join("moved/b.db");
+    skillvolution::config::set_vault(&config_file(&env.home_real), &a).unwrap();
+    publish(&a, "kept-skill");
+
+    assert_success(&env.command().arg("relocate").arg(&b).output().unwrap());
+
+    assert_eq!(config_vault(&env.home_real), Some(b));
+    let output = env
+        .command()
+        .args(["search", "kept", "--json"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("kept-skill"));
+}
+
+#[test]
+fn relocating_the_default_vault_records_the_destination_in_the_config() {
+    let env = Env::new();
+    let b = env.home_real.join("moved/b.db");
+    publish(&new_db(&env.home_real), "kept-skill");
+
+    assert_success(&env.command().arg("relocate").arg(&b).output().unwrap());
+
+    assert_eq!(config_vault(&env.home_real), Some(b));
+}
+
+#[test]
+fn relocating_a_vault_the_cli_does_not_use_leaves_the_config_alone() {
+    let env = Env::new();
+    let a = env.home_real.join("a.db");
+    let c = env.home_real.join("c.db");
+    let d = env.home_real.join("moved/d.db");
+    skillvolution::config::set_vault(&config_file(&env.home_real), &a).unwrap();
+    publish(&c, "kept-skill");
+
+    let output = env
+        .command()
+        .arg("--db")
+        .arg(&c)
+        .arg("relocate")
+        .arg(&d)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    assert_eq!(config_vault(&env.home_real), Some(a));
+}
+
+#[test]
+fn global_setup_with_a_non_default_db_records_it_in_the_config() {
+    let env = Env::new();
+    let x = env.home_real.join("elsewhere/x.db");
+
+    let output = env
+        .command()
+        .arg("--db")
+        .arg(&x)
+        .args(["setup", "--client", "codex"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    assert_eq!(config_vault(&env.home_real), Some(x));
+}
+
+#[test]
+fn global_setup_with_the_default_db_writes_no_config() {
+    let env = Env::new();
+
+    let output = env
+        .command()
+        .args(["setup", "--client", "codex"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    assert!(new_db(&env.home_real).is_file());
+    assert!(!config_file(&env.home_real).exists());
+}
+
+#[test]
+fn global_setup_leaves_the_config_alone_when_skillvolution_db_chose_the_vault() {
+    let env = Env::new();
+    let x = env.home_real.join("from-env.db");
+
+    let output = env
+        .command()
+        .env("SKILLVOLUTION_DB", &x)
+        .args(["setup", "--client", "codex"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    assert!(!config_file(&env.home_real).exists());
 }
