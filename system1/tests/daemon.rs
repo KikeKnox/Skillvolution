@@ -75,6 +75,8 @@ impl Home {
             let name = socket.as_os_str().to_fs_name::<GenericFilePath>().unwrap();
             match Stream::connect(name) {
                 Ok(stream) => {
+                    // Named pipes on Windows have no I/O timeouts.
+                    #[cfg(unix)]
                     stream.set_recv_timeout(Some(WAIT)).unwrap();
                     return Conn(BufReader::new(stream));
                 }

@@ -5,7 +5,7 @@ use crate::{
     paths,
     protocol::{ItemRef, ItemText, Request, Response},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use interprocess::local_socket::{
     GenericFilePath, Listener, ListenerOptions, Name, Stream, prelude::*,
 };
@@ -14,12 +14,14 @@ use std::{
     path::Path,
     sync::{Arc, Condvar, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// How long a start waits for an existing daemon to answer before taking its socket. A daemon
 /// that has just bound may not accept yet, so one failed attempt is not enough.
+#[cfg(unix)]
 const PROBE_TIME: Duration = Duration::from_millis(500);
+#[cfg(unix)]
 const PROBE_INTERVAL: Duration = Duration::from_millis(25);
 
 /// What the daemon scores with: the real model, or a fake one in tests.
@@ -55,7 +57,21 @@ pub fn serve(scorer: Box<dyn ItemScorer>, grace: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Takes the pipe, or returns `None` when a live daemon already holds it. The listener claims
+/// the pipe's first instance, so creating it fails only while another daemon has it, and a
+/// pipe never outlives its process: there is nothing stale to clear, and no need to probe
+/// (named pipes have no I/O timeouts to bound a probe with).
+#[cfg(windows)]
+fn bind(socket: &Path) -> Result<Option<Listener>> {
+    match listen(socket) {
+        Ok(listener) => Ok(Some(listener)),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("listen on {}", socket.display())),
+    }
+}
+
 /// Takes the socket, or returns `None` when a live daemon already holds it.
+#[cfg(unix)]
 fn bind(socket: &Path) -> Result<Option<Listener>> {
     if let Ok(listener) = listen(socket) {
         return Ok(Some(listener));
@@ -65,7 +81,6 @@ fn bind(socket: &Path) -> Result<Option<Listener>> {
     }
     // Nobody answers: the socket file of a daemon that died without removing it. If removing
     // fails, the second `listen` reports why.
-    #[cfg(unix)]
     let _ = std::fs::remove_file(socket);
     match listen(socket) {
         Ok(listener) => Ok(Some(listener)),
@@ -83,19 +98,21 @@ fn listen(socket: &Path) -> std::io::Result<Listener> {
     ListenerOptions::new().name(name(socket)?).create_sync()
 }
 
+#[cfg(unix)]
 fn answers_hello(socket: &Path) -> bool {
-    let deadline = Instant::now() + PROBE_TIME;
+    let deadline = std::time::Instant::now() + PROBE_TIME;
     loop {
         if hello(socket).is_ok() {
             return true;
         }
-        if Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline {
             return false;
         }
         thread::sleep(PROBE_INTERVAL);
     }
 }
 
+#[cfg(unix)]
 fn hello(socket: &Path) -> Result<()> {
     let stream = Stream::connect(name(socket)?)?;
     stream.set_recv_timeout(Some(PROBE_TIME))?;
@@ -109,7 +126,7 @@ fn hello(socket: &Path) -> Result<()> {
     BufReader::new(&stream).read_line(&mut line)?;
     match serde_json::from_str(&line)? {
         Response::Welcome { .. } => Ok(()),
-        other => bail!("unexpected answer to hello: {other:?}"),
+        other => anyhow::bail!("unexpected answer to hello: {other:?}"),
     }
 }
 

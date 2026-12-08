@@ -1,11 +1,12 @@
 //! The client of the System 1 daemon (`skillvolution-system1`) and the state it needs: whether
 //! it is installed and enabled, and a connection that starts the daemon when none is running.
-//! Every call that waits on the daemon has a timeout, so a stuck daemon never hangs the caller.
+//! Every call that waits on the daemon has a timeout, so a stuck daemon never hangs the caller:
+//! the wait happens on a thread of its own (see `bounded`).
 
 pub mod install;
 
 use crate::config;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use interprocess::local_socket::{GenericFilePath, Stream, prelude::*};
 use skillvolution_system1::{
     VERSION,
@@ -17,7 +18,8 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Command, Stdio},
-    thread::sleep,
+    sync::mpsc,
+    thread::{self, sleep},
     time::{Duration, Instant},
 };
 
@@ -85,7 +87,8 @@ fn yes_no(value: bool) -> &'static str {
 /// A connection to the daemon. After an error the connection is in an unknown state: drop it
 /// and connect again.
 pub struct Client {
-    stream: BufReader<Stream>,
+    /// `None` after a request timed out: the thread that waits for its answer has the stream.
+    stream: Option<BufReader<Stream>>,
     ready: bool,
 }
 
@@ -93,19 +96,20 @@ impl Client {
     /// Connects to a running daemon. Fails if none answers within `timeout` or if its version
     /// differs from this binary's.
     pub fn connect(timeout: Duration) -> Result<Client> {
-        Self::handshake(open_stream()?, Instant::now() + timeout)
+        let deadline = Instant::now() + timeout;
+        Self::handshake(open_stream(deadline)?, deadline)
     }
 
     /// Like `connect`, but starts the daemon first when nothing listens. `timeout` covers the
     /// start too.
     pub fn connect_or_spawn(timeout: Duration) -> Result<Client> {
         let deadline = Instant::now() + timeout;
-        if let Ok(stream) = open_stream() {
+        if let Ok(stream) = open_stream(deadline) {
             return Self::handshake(stream, deadline);
         }
         spawn_daemon()?;
         loop {
-            match open_stream() {
+            match open_stream(deadline) {
                 Ok(stream) => return Self::handshake(stream, deadline),
                 Err(err) if Instant::now() >= deadline => {
                     return Err(err).context("the System 1 daemon did not start in time");
@@ -115,11 +119,15 @@ impl Client {
         }
     }
 
-    fn handshake(stream: Stream, deadline: Instant) -> Result<Client> {
-        let mut client = Client {
-            stream: BufReader::new(stream),
+    fn new(stream: Stream) -> Client {
+        Client {
+            stream: Some(BufReader::new(stream)),
             ready: false,
-        };
+        }
+    }
+
+    fn handshake(stream: Stream, deadline: Instant) -> Result<Client> {
+        let mut client = Client::new(stream);
         client.ready = client.hello(deadline)?;
         Ok(client)
     }
@@ -186,53 +194,77 @@ impl Client {
 
     /// One request, one response, both bounded by `deadline`.
     fn ask(&mut self, request: &Request, deadline: Instant) -> Result<Response> {
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-            .context("timed out talking to the System 1 daemon")?;
-        let stream = self.stream.get_mut();
-        stream.set_send_timeout(Some(left))?;
-        stream.set_recv_timeout(Some(left))?;
+        let mut stream = self
+            .stream
+            .take()
+            .context("an earlier request to the System 1 daemon timed out")?;
         let mut line = serde_json::to_string(request)?;
         line.push('\n');
-        stream
-            .write_all(line.as_bytes())
-            .context("send to the System 1 daemon")?;
-
-        line.clear();
-        let read = self
-            .stream
-            .read_line(&mut line)
-            .context("read from the System 1 daemon")?;
-        if read == 0 {
-            bail!("the System 1 daemon closed the connection");
-        }
-        serde_json::from_str(&line).context("parse the System 1 daemon's answer")
+        let (stream, response) = bounded(deadline, move || {
+            let response = exchange(&mut stream, &line);
+            (stream, response)
+        })?;
+        self.stream = Some(stream);
+        response
     }
+}
+
+/// Sends `line` and reads the one-line answer.
+fn exchange(stream: &mut BufReader<Stream>, line: &str) -> Result<Response> {
+    stream
+        .get_mut()
+        .write_all(line.as_bytes())
+        .context("send to the System 1 daemon")?;
+    let mut answer = String::new();
+    let read = stream
+        .read_line(&mut answer)
+        .context("read from the System 1 daemon")?;
+    if read == 0 {
+        bail!("the System 1 daemon closed the connection");
+    }
+    serde_json::from_str(&answer).context("parse the System 1 daemon's answer")
+}
+
+/// Runs `work` on a thread of its own and waits for it until `deadline`. Socket timeouts
+/// would not do: named pipes on Windows support neither I/O nor connect timeouts. After a
+/// timeout the thread is left behind; it ends when the daemon answers or goes away.
+fn bounded<T: Send + 'static>(
+    deadline: Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let timed_out = || anyhow!("timed out talking to the System 1 daemon");
+    let left = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(timed_out)?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.recv_timeout(left).map_err(|_| timed_out())
 }
 
 /// Asks a running daemon to exit and waits until its socket is gone. Returns whether one was
 /// running. No version check: this must also stop a daemon left over from another version.
 pub fn shutdown_daemon(timeout: Duration) -> Result<bool> {
     let deadline = Instant::now() + timeout;
-    let Ok(stream) = open_stream() else {
+    // A connection that fails means nothing listens; one that times out, a stuck daemon.
+    let Ok(stream) = bounded(deadline, connect_socket)? else {
         return Ok(false);
     };
-    let mut client = Client {
-        stream: BufReader::new(stream),
-        ready: false,
-    };
-    match client.ask(&Request::Shutdown, deadline)? {
+    match Client::new(stream).ask(&Request::Shutdown, deadline)? {
         Response::Bye => {}
         other => bail!("unexpected answer to shutdown: {other:?}"),
     }
-    while open_stream().is_ok() {
-        if Instant::now() >= deadline {
-            bail!("the System 1 daemon did not exit in time");
+    loop {
+        if bounded(deadline, connect_socket)
+            .context("the System 1 daemon did not exit in time")?
+            .is_err()
+        {
+            return Ok(true);
         }
         sleep(POLL);
     }
-    Ok(true)
 }
 
 fn texts_for(hashes: &[String], items: &[(ItemRef, String)]) -> Result<Vec<ItemText>> {
@@ -252,7 +284,13 @@ fn texts_for(hashes: &[String], items: &[(ItemRef, String)]) -> Result<Vec<ItemT
         .collect()
 }
 
-fn open_stream() -> Result<Stream> {
+/// Connects to the daemon's socket, waiting at most until `deadline`.
+fn open_stream(deadline: Instant) -> Result<Stream> {
+    bounded(deadline, connect_socket)?
+}
+
+/// Connects to the daemon's socket; can wait forever on Windows (see `bounded`).
+fn connect_socket() -> Result<Stream> {
     let socket = socket_name()?;
     let name = socket.as_os_str().to_fs_name::<GenericFilePath>()?;
     Stream::connect(name).context("connect to the System 1 daemon")
