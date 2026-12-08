@@ -400,7 +400,7 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   calibrated `score` of 0.700 or more, marked `engine: "system1"`. Otherwise results come
   from the keyword ranking, marked `engine: "lexical"`. The built-in agents (sv-high,
   sv-mid, sv-low) are never scored. Restart your client after enabling or disabling.
-- **Cost.** The model download is about 200-400 MB, stored in
+- **Cost.** The model download is about 210 MB, stored in
   `~/.skillvolution/system1/models/`, plus the daemon binary. While running, the daemon
   uses about 0.5 GB of RAM. It starts on demand, serves every MCP session of your user,
   and exits 60 seconds after the last one closes; nothing runs when no client is open.
