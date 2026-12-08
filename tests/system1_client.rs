@@ -76,3 +76,37 @@ fn the_client_times_out_instead_of_hanging_when_the_daemon_is_stuck() {
         started.elapsed()
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn installing_over_a_running_daemon_never_leaves_the_old_binary_serving() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let _turn = lock_env();
+    let home = Home::new();
+    home.install();
+    enter(&home);
+    drop(Client::connect_or_spawn(TIMEOUT).unwrap());
+
+    // Searches keep connecting during the install, and start the daemon whenever none runs.
+    let done = Arc::new(AtomicBool::new(false));
+    let searching = Arc::clone(&done);
+    let searches = std::thread::spawn(move || {
+        while !searching.load(Ordering::SeqCst) {
+            let _ = Client::connect_or_spawn(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    home.install();
+    done.store(true, Ordering::SeqCst);
+    searches.join().unwrap();
+
+    for (pid, exe) in system1_common::daemons(&home) {
+        assert!(
+            !exe.ends_with(" (deleted)"),
+            "daemon {pid} runs the old {exe}"
+        );
+    }
+}

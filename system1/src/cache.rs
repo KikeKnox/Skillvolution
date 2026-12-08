@@ -37,8 +37,12 @@ impl VectorCache {
         self.vectors.get(hash).map(Vec::as_slice)
     }
 
-    /// Remembers the vectors and appends them to the file.
-    pub fn insert(&mut self, entries: Vec<(String, Vec<f32>)>) -> Result<()> {
+    /// Remembers the vectors and appends them to the file, skipping hashes it already has.
+    pub fn insert(&mut self, mut entries: Vec<(String, Vec<f32>)>) -> Result<()> {
+        entries.retain(|(hash, _)| !self.vectors.contains_key(hash));
+        if entries.is_empty() {
+            return Ok(());
+        }
         let mut bytes = Vec::new();
         for (hash, vector) in &entries {
             write_record(&mut bytes, hash, vector);
@@ -135,6 +139,18 @@ mod tests {
                 .get("h")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn inserting_a_known_hash_again_does_not_grow_the_file() {
+        let dir = TempDir::new().unwrap();
+        let mut cache = VectorCache::open(dir.path(), "m@1", 1).unwrap();
+        cache.insert(vec![("h".into(), vec![1.0, 2.0])]).unwrap();
+        let file = dir.path().join("m@1.v1.bin");
+        let size = fs::metadata(&file).unwrap().len();
+
+        cache.insert(vec![("h".into(), vec![1.0, 2.0])]).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().len(), size);
     }
 
     #[test]

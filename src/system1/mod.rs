@@ -244,27 +244,46 @@ fn bounded<T: Send + 'static>(
     receiver.recv_timeout(left).map_err(|_| timed_out())
 }
 
-/// Asks a running daemon to exit and waits until its socket is gone. Returns whether one was
-/// running. No version check: this must also stop a daemon left over from another version.
+/// Asks a running daemon to exit and waits until it let go of its socket. Returns whether one
+/// was running. No version check: this must also stop a daemon left over from another version.
 pub fn shutdown_daemon(timeout: Duration) -> Result<bool> {
     let deadline = Instant::now() + timeout;
     // A connection that fails means nothing listens; one that times out, a stuck daemon.
     let Ok(stream) = bounded(deadline, connect_socket)? else {
         return Ok(false);
     };
+    let daemon = serving_daemon(deadline)?;
     match Client::new(stream).ask(&Request::Shutdown, deadline)? {
         Response::Bye => {}
         other => bail!("unexpected answer to shutdown: {other:?}"),
     }
-    loop {
-        if bounded(deadline, connect_socket)
-            .context("the System 1 daemon did not exit in time")?
-            .is_err()
-        {
-            return Ok(true);
+    // A search may already have started another daemon: wait for this one only.
+    while daemon.is_some() && serving_daemon(deadline)? == daemon {
+        if Instant::now() >= deadline {
+            bail!("the System 1 daemon did not exit in time");
         }
         sleep(POLL);
     }
+    Ok(true)
+}
+
+/// Which daemon serves the socket now, if any, as the inode of its socket file (a daemon
+/// removes the file before it exits).
+#[cfg(unix)]
+fn serving_daemon(_deadline: Instant) -> Result<Option<u64>> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(socket_name()?)
+        .ok()
+        .map(|file| file.ino()))
+}
+
+/// Which daemon serves the pipe now, if any, as its process id.
+#[cfg(windows)]
+fn serving_daemon(deadline: Instant) -> Result<Option<u64>> {
+    let Ok(stream) = bounded(deadline, connect_socket)? else {
+        return Ok(None);
+    };
+    Ok(stream.peer_creds()?.pid().map(u64::from))
 }
 
 fn texts_for(hashes: &[String], items: &[(ItemRef, String)]) -> Result<Vec<ItemText>> {
@@ -315,9 +334,29 @@ fn spawn_daemon() -> Result<()> {
             &mut command,
             DETACHED_PROCESS | CREATE_NO_WINDOW,
         );
+        stop_inheriting_stdio();
     }
     command
         .spawn()
         .context("start the System 1 daemon; is it installed?")?;
     Ok(())
+}
+
+/// Makes this process's standard handles non-inheritable. Windows hands a child every
+/// inheritable handle, not only its stdio: the daemon would hold this MCP server's stdout pipe
+/// open, and the client would not see the server exit while the daemon lives. A child started
+/// later with inherited stdio still gets it, as std duplicates those handles for the child.
+#[cfg(windows)]
+fn stop_inheriting_stdio() {
+    use windows_sys::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+    };
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain calls on this process's own standard handles; a missing or invalid
+        // handle only makes `SetHandleInformation` fail, which changes nothing.
+        unsafe {
+            SetHandleInformation(GetStdHandle(id), HANDLE_FLAG_INHERIT, 0);
+        }
+    }
 }

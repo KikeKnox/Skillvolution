@@ -255,25 +255,72 @@ fn a_new_connection_during_grace_keeps_it_alive() {
     );
 }
 
-#[test]
-fn two_concurrent_starts_leave_exactly_one_daemon() {
-    let home = Home::new();
-    let mut first = home.serve(LONG_GRACE_MS);
-    let mut second = home.serve(LONG_GRACE_MS);
-
+/// Waits for one of two daemons to exit, checks it exited cleanly and the other did not, and
+/// returns the other.
+fn one_exits<'a>(first: &'a mut Daemon, second: &'a mut Daemon) -> &'a mut Daemon {
     let deadline = Instant::now() + WAIT;
     let (status, survivor) = loop {
         if let Some(status) = first.status() {
-            break (status, &mut second);
+            break (status, second);
         }
         if let Some(status) = second.status() {
-            break (status, &mut first);
+            break (status, first);
         }
         assert!(Instant::now() < deadline, "both daemons are still running");
         sleep(POLL);
     };
     assert!(status.success(), "{status:?}");
     assert!(survivor.status().is_none(), "no daemon is left");
+    survivor
+}
+
+#[test]
+fn two_concurrent_starts_leave_exactly_one_daemon() {
+    let home = Home::new();
+    let mut first = home.serve(LONG_GRACE_MS);
+    let mut second = home.serve(LONG_GRACE_MS);
+
+    one_exits(&mut first, &mut second);
+    assert_eq!(home.connect().hello(), welcome());
+}
+
+#[cfg(unix)]
+#[test]
+fn two_concurrent_starts_on_a_stale_socket_leave_one_reachable_daemon() {
+    let home = Home::new();
+    let mut killed = home.serve(LONG_GRACE_MS);
+    assert_eq!(home.connect().hello(), welcome());
+    killed.0.kill().unwrap();
+    killed.0.wait().unwrap();
+    assert!(home.socket().exists());
+
+    let mut first = home.serve(LONG_GRACE_MS);
+    let mut second = home.serve(LONG_GRACE_MS);
+    let survivor = one_exits(&mut first, &mut second);
+
+    // The daemon that gave up left the live one's socket in place.
+    assert!(home.socket().exists());
+    assert_eq!(home.connect().hello(), welcome());
+    assert!(survivor.status().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daemon_whose_socket_file_vanished_keeps_a_second_one_from_starting() {
+    // The state a lost start race used to leave: a live daemon on an unlinked socket file.
+    // A second daemon then bound a new file, which the first removed when it exited.
+    let home = Home::new();
+    let mut first = home.serve(LONG_GRACE_MS);
+    let mut held = home.connect();
+    assert_eq!(held.hello(), welcome());
+    std::fs::remove_file(home.socket()).unwrap();
+
+    let status = home.serve(LONG_GRACE_MS).wait_exit();
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
+
+    assert_eq!(held.ask(&Request::Shutdown), Response::Bye);
+    assert!(first.wait_exit().is_some(), "the first daemon did not stop");
+    let _next = home.serve(LONG_GRACE_MS);
     assert_eq!(home.connect().hello(), welcome());
 }
 

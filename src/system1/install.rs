@@ -11,6 +11,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
+    thread::sleep,
     time::Duration,
 };
 
@@ -19,20 +20,33 @@ const TARGET: &str = env!("TARGET");
 const ARCHIVE_EXT: &str = if cfg!(windows) { "zip" } else { "tar.xz" };
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often and how long a file operation is retried that Windows refuses while the exiting
+/// daemon still runs its binary.
+const RETRY: Duration = Duration::from_millis(100);
+const RETRIES: u32 = 30;
 
 /// Installs the daemon binary, from `from` or from this version's release, has it download
 /// and verify the model, and enables System 1.
 pub fn install(from: Option<&Path>) -> Result<()> {
-    // A daemon running the old binary would keep serving it, and Windows cannot replace it.
-    shutdown_daemon(SHUTDOWN_TIMEOUT)?;
     let target = binary_path()?;
     let dir = target.parent().expect("the binary path has a parent");
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
 
+    // Staged next to the target, so a failed copy or download never touches the installed
+    // binary, and the daemon keeps serving searches meanwhile.
+    let staged = target.with_extension("new");
     match from {
-        Some(file) => copy_binary(file, &target)?,
-        None => download_binary(&target)?,
+        Some(file) => {
+            fs::copy(file, &staged).with_context(|| format!("copy {}", file.display()))?;
+        }
+        None => download_binary(&staged)?,
     }
+    replace_binary(&staged, &target)?;
+    // Only now: a search that starts the daemon from here on starts the new binary. Stopped
+    // before the swap, a search in between would start the old one again.
+    shutdown_daemon(SHUTDOWN_TIMEOUT)?;
+    #[cfg(windows)]
+    let _ = retry(|| fs::remove_file(target.with_extension("old")));
 
     println!("Fetching the model...");
     let status = Command::new(&target)
@@ -47,27 +61,50 @@ pub fn install(from: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Stops the daemon if one runs, deletes `~/.skillvolution/system1/` and disables System 1.
+/// Disables System 1, stops the daemon if one runs, and deletes `~/.skillvolution/system1/`.
 pub fn remove() -> Result<()> {
+    // First, so that no search starts the daemon again while its files go.
+    config::set_system1_enabled(&config::config_path()?, false)?;
     shutdown_daemon(SHUTDOWN_TIMEOUT)?;
     let dir = system1_dir()?;
-    match fs::remove_dir_all(&dir) {
+    match retry(|| fs::remove_dir_all(&dir)) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
             return Err(err).with_context(|| format!("remove {}", dir.display()));
         }
     }
-    config::set_system1_enabled(&config::config_path()?, false)?;
     println!("System 1 is removed.");
     Ok(())
 }
 
-/// Copies to a temporary name first so a failed copy never leaves a half-written binary.
-fn copy_binary(from: &Path, target: &Path) -> Result<()> {
-    let tmp = target.with_extension("tmp");
-    fs::copy(from, &tmp).with_context(|| format!("copy {}", from.display()))?;
-    fs::rename(&tmp, target).with_context(|| format!("replace {}", target.display()))
+/// Moves `staged` over `target`. Unix replaces a running binary at once. Windows cannot, but
+/// can rename it: the running one moves aside to `.old`, deleted once its daemon is gone.
+fn replace_binary(staged: &Path, target: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if target.exists() {
+        let old = target.with_extension("old");
+        // Left over from an install whose daemon outlived it.
+        let _ = retry(|| fs::remove_file(&old));
+        retry(|| fs::rename(target, &old))
+            .with_context(|| format!("move {} aside", target.display()))?;
+    }
+    retry(|| fs::rename(staged, target)).with_context(|| format!("replace {}", target.display()))
+}
+
+/// Runs `operation` until it succeeds or `RETRIES` attempts failed: on Windows a file stays
+/// in use for a moment after the daemon closed its pipe.
+fn retry(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match operation() {
+            Err(err) if attempt < RETRIES && err.kind() != std::io::ErrorKind::NotFound => {
+                attempt += 1;
+                sleep(RETRY);
+            }
+            result => return result,
+        }
+    }
 }
 
 fn download_binary(target: &Path) -> Result<()> {
@@ -100,7 +137,8 @@ fn download_binary(target: &Path) -> Result<()> {
     }
     let binary = find_file(scratch.path(), BINARY)?
         .with_context(|| format!("{BINARY} is not in the downloaded archive"))?;
-    copy_binary(&binary, target)
+    fs::copy(&binary, target).with_context(|| format!("copy {}", binary.display()))?;
+    Ok(())
 }
 
 fn get(url: &str) -> Result<Vec<u8>> {

@@ -108,8 +108,20 @@ impl Drop for Home {
 
 #[cfg(target_os = "linux")]
 fn kill_processes_with_home(home: &Path) {
+    for pid in processes_with_home(home) {
+        let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+    }
+}
+
+/// The processes started with `home` as their HOME.
+#[cfg(target_os = "linux")]
+fn processes_with_home(home: &Path) -> Vec<u32> {
     let wanted = format!("HOME={}", home.display());
+    let mut pids = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse() else {
+            continue;
+        };
         let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
             continue;
         };
@@ -117,12 +129,24 @@ fn kill_processes_with_home(home: &Path) {
             .split(|byte| *byte == 0)
             .any(|var| var == wanted.as_bytes())
         {
-            let _ = Command::new("kill")
-                .arg("-9")
-                .arg(entry.file_name())
-                .status();
+            pids.push(pid);
         }
     }
+    pids
+}
+
+/// The live (not zombie) daemons of `home`, with the path of the binary each one runs; a
+/// binary replaced since it started ends in " (deleted)".
+#[cfg(target_os = "linux")]
+pub fn daemons(home: &Home) -> Vec<(u32, String)> {
+    processes_with_home(home.path())
+        .into_iter()
+        .filter_map(|pid| {
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+            let exe = exe.to_string_lossy().into_owned();
+            exe.contains("skillvolution-system1").then_some((pid, exe))
+        })
+        .collect()
 }
 
 /// The client reads HOME from this process's environment, so client tests take turns.

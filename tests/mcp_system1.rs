@@ -6,10 +6,7 @@ mod support;
 mod system1_common;
 
 use serde_json::{Value, json};
-use skillvolution::{
-    system1::shutdown_daemon,
-    vault::{AgentMeta, Vault},
-};
+use skillvolution::vault::{AgentMeta, Vault};
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
@@ -17,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use support::{BODY, Draft};
-use system1_common::{Home, enter, lock_env};
+use system1_common::Home;
 
 /// A private HOME with a vault and, optionally, System 1 installed.
 struct Setup {
@@ -257,17 +254,55 @@ fn the_search_event_omits_the_query_when_system1_answered() {
 }
 
 #[test]
-fn a_dead_daemon_falls_back_to_lexical_within_two_seconds() {
-    let _turn = lock_env();
+fn the_fallback_event_omits_the_query_when_system1_was_enabled_at_start() {
     let setup = setup_with_three_skills();
-    enter(&setup.home);
+    let mut mcp = setup.serve();
+    setup
+        .home
+        .skillvolution()
+        .args(["system1", "disable"])
+        .status()
+        .unwrap();
+
+    let description = "rust async runtime tokio for the payroll of my client";
+    let page = mcp.call("search_skills", json!({"query": description}));
+    assert_eq!(page["engine"], "lexical");
+    mcp.call("search_skills", json!({"query": ""}));
+
+    let search = support::events(&setup.db, Some("search"));
+    assert_eq!(search.len(), 2);
+    for event in search {
+        assert!(event.data.get("query").is_none(), "{}", event.data);
+        assert_eq!(event.data["engine"], "lexical");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_daemon_falls_back_to_lexical_within_two_seconds_then_restarts() {
+    let setup = setup_with_three_skills();
     let mut mcp = setup.serve();
     assert_eq!(
         mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
         "system1"
     );
 
-    assert!(shutdown_daemon(Duration::from_secs(5)).unwrap());
+    let daemons = system1_common::daemons(&setup.home);
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+    let killed = std::process::Command::new("kill")
+        .arg("-9")
+        .arg(daemons[0].0.to_string())
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !system1_common::daemons(&setup.home).is_empty() {
+        assert!(Instant::now() < deadline, "the daemon survived SIGKILL");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Killed, it could not remove its socket file: the next start must take it over.
+    assert!(setup.home.system1_dir().join("system1.sock").exists());
+
     let started = Instant::now();
     let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
     assert!(started.elapsed() < Duration::from_millis(2500));

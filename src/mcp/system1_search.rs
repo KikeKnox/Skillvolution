@@ -139,7 +139,8 @@ impl Server {
     }
 
     /// Today's search, plus `engine`. When System 1 was enabled but could not answer, the
-    /// agent wrote a long description: cut it and keep only what `relevant_skills` accepts.
+    /// agent wrote a long description: cut it, keep only what `relevant_skills` accepts, and
+    /// leave it out of the event.
     fn skills_lexical(&self, args: &SearchArgs, gated: bool) -> Result<Value> {
         let project = self.project.as_deref();
         let query = if gated {
@@ -160,12 +161,20 @@ impl Server {
         } else {
             self.vault.search(query, project, args.limit, args.offset)?
         };
-        self.log(Event::new("search").data(json!({
-            "query": search_query_for_event(query),
-            "total": page.total,
-            "ids": page.skills.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>(),
-            "engine": "lexical",
-        })));
+        let ids: Vec<&str> = page.skills.iter().map(|skill| skill.id.as_str()).collect();
+        // A server started with System 1 asked for a description of the user's work: never
+        // stored, whichever engine answered.
+        let data = if self.system1_at_start {
+            json!({"total": page.total, "ids": ids, "engine": "lexical"})
+        } else {
+            json!({
+                "query": search_query_for_event(query),
+                "total": page.total,
+                "ids": ids,
+                "engine": "lexical",
+            })
+        };
+        self.log(Event::new("search").data(data));
         let mut value = serde_json::to_value(page)?;
         value["engine"] = json!("lexical");
         Ok(value)
