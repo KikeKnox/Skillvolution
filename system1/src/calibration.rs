@@ -1,0 +1,35 @@
+//! Turns a cosine similarity into a probability that the item is useful. The parameters are
+//! fitted offline and live in `calibration.json`; until then they are the identity sigmoid.
+
+use anyhow::Result;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Calibration {
+    a: f64,
+    b: f64,
+}
+
+impl Calibration {
+    pub fn embedded() -> Result<Self> {
+        Ok(serde_json::from_str(include_str!("../calibration.json"))?)
+    }
+
+    /// `sigmoid(a * similarity + b)`.
+    pub fn p(&self, similarity: f32) -> f32 {
+        let z = self.a * f64::from(similarity) + self.b;
+        (1.0 / (1.0 + (-z).exp())) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_embedded_parameters_parse_and_map_zero_to_one_half() {
+        let calibration = Calibration::embedded().unwrap();
+        assert!((calibration.p(0.0) - 0.5).abs() < 1e-6);
+        assert!(calibration.p(0.9) > calibration.p(0.1));
+    }
+}

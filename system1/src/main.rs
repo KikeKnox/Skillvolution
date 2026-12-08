@@ -3,10 +3,14 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use skillvolution_system1::{
+    cache::{ITEM_TEXT_VERSION, VectorCache},
     daemon::{self, ItemScorer},
+    engine::ModelScorer,
+    fetch::{self, MODEL},
+    paths::system1_dir,
     protocol::{ItemRef, ItemText},
 };
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
 
 /// How long the daemon outlives its last connection, so a restarting client finds it alive.
 const GRACE: Duration = Duration::from_secs(60);
@@ -22,14 +26,21 @@ struct Args {
 enum Command {
     /// Serve scores on the local socket until no client has been connected for a while.
     Serve,
-    /// Download and verify the model.
-    Fetch,
+    /// Download the model and verify it, or copy it from DIR (offline) and verify it.
+    Fetch {
+        #[arg(long, value_name = "DIR")]
+        from: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
     match Args::parse().command {
         Command::Serve => serve(),
-        Command::Fetch => bail!("fetch is not implemented yet"),
+        Command::Fetch { from } => {
+            let dir = fetch::fetch(&MODEL, &system1_dir()?.join("models"), from.as_deref())?;
+            println!("model verified in {}", dir.display());
+            Ok(())
+        }
     }
 }
 
@@ -41,7 +52,10 @@ fn serve() -> Result<()> {
     if std::env::var("SKILLVOLUTION_SYSTEM1_FAKE").as_deref() == Ok("1") {
         return daemon::serve(Box::new(FakeScorer::default()), grace);
     }
-    bail!("only the fake scorer exists yet; set SKILLVOLUTION_SYSTEM1_FAKE=1")
+    let home = system1_dir()?;
+    let cache = VectorCache::open(&home.join("cache"), &MODEL.id(), ITEM_TEXT_VERSION)?;
+    let scorer = ModelScorer::start(&MODEL, MODEL.dir(&home.join("models")), cache)?;
+    daemon::serve(Box::new(scorer), grace)
 }
 
 /// A deterministic scorer for tests: the fraction of the query's words found in the item's text.

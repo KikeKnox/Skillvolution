@@ -1,0 +1,116 @@
+//! The real scorer behind the daemon: granite embeddings of the items, cached, against the
+//! chunks of the query.
+
+use crate::{
+    cache::VectorCache,
+    calibration::Calibration,
+    chunk::chunks,
+    daemon::ItemScorer,
+    fetch::{ModelPin, verify},
+    model::{Embedder, granite::Granite},
+    protocol::{ItemRef, ItemText},
+};
+use anyhow::{Result, anyhow, bail};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    thread,
+};
+
+/// Items embedded per forward pass: bounds the padding and the memory of a batch.
+const EMBED_BATCH: usize = 16;
+
+pub struct ModelScorer {
+    /// Set once by the loading thread, only after the model files verified.
+    model: Arc<OnceLock<Granite>>,
+    cache: Mutex<VectorCache>,
+    calibration: Calibration,
+}
+
+impl ModelScorer {
+    /// Returns at once and loads the model in a thread: until it is loaded `ready` is false
+    /// and `score` fails. A missing or unverified model is reported on stderr and stays so.
+    pub fn start(pin: &'static ModelPin, model_dir: PathBuf, cache: VectorCache) -> Result<Self> {
+        let model = Arc::new(OnceLock::new());
+        let slot = Arc::clone(&model);
+        thread::spawn(move || {
+            match verify(pin, &model_dir).and_then(|()| Granite::load(&model_dir)) {
+                Ok(granite) => {
+                    let _ = slot.set(granite);
+                }
+                Err(err) => eprintln!("System 1 model not available (run `fetch`): {err:#}"),
+            }
+        });
+        Ok(Self {
+            model,
+            cache: Mutex::new(cache),
+            calibration: Calibration::embedded()?,
+        })
+    }
+
+    fn model(&self) -> Result<&Granite> {
+        self.model
+            .get()
+            .ok_or_else(|| anyhow!("the System 1 model is not loaded"))
+    }
+
+    fn embed_and_cache(&self, texts: Vec<ItemText>) -> Result<()> {
+        let model = self.model()?;
+        for batch in texts.chunks(EMBED_BATCH) {
+            let inputs: Vec<&str> = batch.iter().map(|text| text.text.as_str()).collect();
+            let vectors = model.embed(&inputs)?;
+            let entries = batch.iter().map(|text| text.hash.clone()).zip(vectors);
+            self.cache.lock().unwrap().insert(entries.collect())?;
+        }
+        Ok(())
+    }
+}
+
+impl ItemScorer for ModelScorer {
+    fn ready(&self) -> bool {
+        self.model.get().is_some()
+    }
+
+    fn missing(&self, items: &[ItemRef]) -> Vec<String> {
+        let cache = self.cache.lock().unwrap();
+        items
+            .iter()
+            .filter(|item| cache.get(&item.hash).is_none())
+            .map(|item| item.hash.clone())
+            .collect()
+    }
+
+    fn add_texts(&self, texts: Vec<ItemText>) {
+        // The daemon's answer to a failure is the `score` error that follows: no vector.
+        if let Err(err) = self.embed_and_cache(texts) {
+            eprintln!("System 1 could not embed item texts: {err:#}");
+        }
+    }
+
+    fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+        let model = self.model()?;
+        let query_vectors = chunks(query)
+            .iter()
+            .map(|chunk| model.embed_query(chunk))
+            .collect::<Result<Vec<_>>>()?;
+        let cache = self.cache.lock().unwrap();
+        items
+            .iter()
+            .map(|item| {
+                let Some(vector) = cache.get(&item.hash) else {
+                    bail!("no vector for {}", item.id);
+                };
+                let best = query_vectors
+                    .iter()
+                    .map(|chunk| dot(chunk, vector))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                Ok((item.id.clone(), self.calibration.p(best)))
+            })
+            .collect()
+    }
+}
+
+/// The cosine similarity of two unit vectors.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}

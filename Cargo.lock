@@ -2594,6 +2594,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "skillvolution-system1",
  "tempfile",
  "tokio",
  "toml_edit",
@@ -2615,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "skillvolution-system1"
-version = "0.0.0"
+version = "0.7.3"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -2626,6 +2627,7 @@ dependencies = [
  "interprocess",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokenizers",
 ]

@@ -26,6 +26,9 @@ toml_edit = "0.22"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+skillvolution-system1 = { path = "system1", default-features = false, features = ["protocol"] }
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

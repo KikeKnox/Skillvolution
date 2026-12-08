@@ -17,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long a start waits for an existing daemon to answer before taking its socket. A daemon
 /// that has just bound may not accept yet, so one failed attempt is not enough.
 const PROBE_TIME: Duration = Duration::from_millis(500);
@@ -103,7 +102,7 @@ fn hello(socket: &Path) -> Result<()> {
     send(
         &stream,
         &Request::Hello {
-            version: VERSION.into(),
+            version: crate::VERSION.into(),
         },
     )?;
     let mut line = String::new();
@@ -164,7 +163,7 @@ type Pending = Option<(String, Vec<ItemRef>)>;
 fn answer(request: Request, scorer: &dyn ItemScorer, pending: &mut Pending) -> Response {
     match request {
         Request::Hello { .. } => Response::Welcome {
-            version: VERSION.into(),
+            version: crate::VERSION.into(),
             ready: scorer.ready(),
         },
         Request::Score { query, items } => score(query, items, scorer, pending),

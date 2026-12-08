@@ -1,6 +1,6 @@
 [package]
 name = "skillvolution-system1"
-version = "0.0.0"
+version = "0.7.3"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -22,6 +22,7 @@ engine = [
     "dep:candle-transformers",
     "dep:clap",
     "dep:hf-hub",
+    "dep:sha2",
     "dep:tokenizers",
 ]
 
@@ -39,6 +40,7 @@ interprocess = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["preserve_order"], optional = true }
 tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
+sha2 = { version = "0.10", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -60,4 +62,8 @@ required-features = ["engine"]
 # Runs the `skillvolution-system1` binary, which needs `engine`.
 [[test]]
 name = "daemon"
+required-features = ["engine"]
+
+[[test]]
+name = "engine"
 required-features = ["engine"]
