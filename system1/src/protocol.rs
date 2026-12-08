@@ -7,6 +7,23 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The lowest score, as `shown_score` gives it, that counts as a match.
+pub const THRESHOLD: f64 = 0.700;
+/// How much of an item's body is scored with its description and tags.
+pub const BODY_CHARS: usize = 2000;
+
+/// The text System 1 scores for an item: its description, its tags, and the start of its
+/// body. Changing it calls for a new `cache::ITEM_TEXT_VERSION`.
+pub fn item_text(description: &str, tags: &[String], body: &str) -> String {
+    let body: String = body.chars().take(BODY_CHARS).collect();
+    format!("{description}\n{}\n{body}", tags.join(" "))
+}
+
+/// A score as the search tools show it and compare it to `THRESHOLD`: rounded to 3 decimals.
+pub fn shown_score(score: f32) -> f64 {
+    (f64::from(score) * 1000.0).round() / 1000.0
+}
+
 /// An item to score, named by its content hash so the daemon can cache its text and vectors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemRef {
@@ -59,4 +76,26 @@ pub enum Response {
     },
     /// The answer to `Shutdown`; the daemon exits right after sending it.
     Bye,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_item_text_is_description_tags_and_the_start_of_the_body() {
+        let body = "é".repeat(BODY_CHARS + 5);
+        let text = item_text("Partition data", &["duckdb".into(), "etl".into()], &body);
+        assert_eq!(
+            text,
+            format!("Partition data\nduckdb etl\n{}", "é".repeat(BODY_CHARS))
+        );
+    }
+
+    #[test]
+    fn a_score_is_compared_to_the_threshold_as_shown() {
+        assert_eq!(shown_score(0.6995), 0.7);
+        assert!(shown_score(0.6995) >= THRESHOLD);
+        assert!(shown_score(0.6994) < THRESHOLD);
+    }
 }

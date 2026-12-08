@@ -11,18 +11,14 @@ use crate::vault::{Event, SkillMetadata, SkillView, search_query_for_event};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use skillvolution_system1::protocol::ItemRef;
+use skillvolution_system1::protocol::{ItemRef, THRESHOLD, item_text, shown_score};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// The lowest score that counts as a match.
-const THRESHOLD: f64 = 0.700;
 /// How long a search waits for the daemon (connecting and scoring) before going lexical.
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// The lexical search's query limit, which the fallback cuts a long description to.
 const LEXICAL_QUERY_BYTES: usize = 512;
-/// How much of an item's body is scored with its description and tags.
-const BODY_CHARS: usize = 2000;
 /// With more visible skills than this, only the best lexical matches are scored.
 const MAX_CANDIDATES: usize = 2000;
 const LEXICAL_CANDIDATES: i64 = 200;
@@ -262,7 +258,7 @@ impl Server {
         };
         let mut matches: Vec<(String, f64)> = scores
             .into_iter()
-            .map(|(id, score)| (id, (f64::from(score) * 1000.0).round() / 1000.0))
+            .map(|(id, score)| (id, shown_score(score)))
             .filter(|(_, score)| *score >= THRESHOLD)
             .collect();
         matches.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -270,11 +266,10 @@ impl Server {
     }
 }
 
-/// The reference and the scored text of an item: its description, its tags, and the start
-/// of its body. The hash is the text's, so an edited item is scored again.
+/// The reference and the scored text of an item. The hash is the text's, so an edited item
+/// is scored again.
 fn item_of(view: &SkillView) -> (ItemRef, String) {
-    let body: String = view.content.chars().take(BODY_CHARS).collect();
-    let text = format!("{}\n{}\n{}", view.description, view.tags.join(" "), body);
+    let text = item_text(&view.description, &view.tags, &view.content);
     let reference = ItemRef {
         id: view.id.clone(),
         version: view.version,

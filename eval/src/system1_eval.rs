@@ -16,14 +16,10 @@ use skillvolution_system1::{
     engine::ModelScorer,
     fetch::MODEL,
     model::{Scorer, gte_reranker::GteReranker},
-    protocol::{ItemRef, ItemText},
+    protocol::{ItemRef, ItemText, THRESHOLD, item_text, shown_score},
 };
 use std::{collections::BTreeSet, fs, path::Path, thread::sleep, time::Duration};
 
-/// The MCP's score threshold (`THRESHOLD` in `src/mcp/system1_search.rs`).
-const THRESHOLD: f32 = 0.700;
-/// The part of an item's body that is scored, as in the MCP (`BODY_CHARS`).
-const BODY_CHARS: usize = 2000;
 /// Configuration B reranks this many of the best embedding matches.
 const RERANK_TOP: usize = 15;
 /// The stage 2 bar: points of exact-set accuracy on unseen items over the best baseline.
@@ -282,7 +278,10 @@ impl Data {
             .into_iter()
             .filter(|item| !item.builtin)
             .collect();
-        let texts = items.iter().map(item_text).collect();
+        let texts = items
+            .iter()
+            .map(|item| item_text(&item.description, &item.tags, &item.content))
+            .collect();
         let gold = load_gold(&data_dir.join("gold.v1.json"))?;
         Ok(Self { items, texts, gold })
     }
@@ -311,7 +310,7 @@ impl Data {
                     .iter()
                     .zip(scores)
                     .map(|(item, &x)| (item.id.as_str(), calibration.p(x)))
-                    .filter(|&(_, p)| p >= THRESHOLD)
+                    .filter(|&(_, p)| shown_score(p) >= THRESHOLD)
                     .collect();
                 hits.sort_by(|x, y| y.1.total_cmp(&x.1));
                 Prediction {
@@ -322,12 +321,6 @@ impl Data {
             })
             .collect()
     }
-}
-
-/// What the MCP scores for an item: description, tags and the start of the body.
-fn item_text(item: &Item) -> String {
-    let body: String = item.content.chars().take(BODY_CHARS).collect();
-    format!("{}\n{}\n{}", item.description, item.tags.join(" "), body)
 }
 
 /// The predictions of the positive queries that have an unseen item in their gold.
