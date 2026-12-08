@@ -399,7 +399,8 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   take a work description of up to 2,000 characters and return only items with a
   calibrated `score` of 0.700 or more, marked `engine: "system1"`. Otherwise results come
   from the keyword ranking, marked `engine: "lexical"`. The built-in agents (sv-high,
-  sv-mid, sv-low) are never scored. Restart your client after enabling or disabling.
+  sv-mid, sv-low) are never scored. Disabling applies from the next search; after
+  enabling, restart your client if it started without System 1.
 - **Cost.** The model download is about 210 MB, stored in
   `~/.skillvolution/system1/models/`, plus the daemon binary. While running, the daemon
   uses about 0.5 GB of RAM. It starts on demand, serves every MCP session of your user,
@@ -411,6 +412,11 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   logged.
 - **Upgrades.** `skillvolution update` also updates an installed System 1 (and keeps it
   disabled if you had disabled it).
+- **Offline install.** `system1 install --from FILE` takes a local daemon binary, but the
+  model still downloads. Without network, put the model's `config.json`,
+  `tokenizer.json` and `model.safetensors` (from the pinned revision) in a directory, run
+  `~/.skillvolution/system1/bin/skillvolution-system1 fetch --from DIR` (it checks each
+  file against the pinned SHA-256), then `skillvolution system1 enable`.
 
 ## Upgrading
 

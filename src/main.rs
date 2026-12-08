@@ -129,7 +129,10 @@ fn main() -> Result<()> {
             }
         }
         Command::System1(command) => match command {
-            System1Command::Install { from } => system1::install::install(from.as_deref())?,
+            System1Command::Install {
+                from,
+                keep_enabled_state,
+            } => system1::install::install(from.as_deref(), !keep_enabled_state)?,
             System1Command::Remove => system1::install::remove()?,
             System1Command::Enable => system1::enable()?,
             System1Command::Disable => system1::disable()?,

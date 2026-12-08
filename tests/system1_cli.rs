@@ -84,6 +84,55 @@ fn remove_deletes_the_system1_dir_and_leaves_the_vault() {
     assert_eq!(std::fs::read_to_string(vault).unwrap(), "vault");
 }
 
+#[test]
+fn install_can_keep_a_disabled_system1_disabled() {
+    let home = Home::new();
+    home.install();
+    assert!(
+        home.skillvolution()
+            .args(["system1", "disable"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let output = home
+        .skillvolution()
+        .args(["system1", "install", "--keep-enabled-state", "--from"])
+        .arg(system1_common::daemon_binary())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        home.config().contains("enabled = false"),
+        "{}",
+        home.config()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_tells_a_daemon_of_another_version_from_none() {
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
+    use std::io::{BufRead, BufReader, Write};
+    let home = Home::new();
+    std::fs::create_dir_all(home.system1_dir()).unwrap();
+    let socket = home.system1_dir().join("system1.sock");
+    let name = socket.as_os_str().to_fs_name::<GenericFilePath>().unwrap();
+    let listener = ListenerOptions::new().name(name).create_sync().unwrap();
+    let _old = std::thread::spawn(move || {
+        let mut stream = BufReader::new(listener.accept().unwrap());
+        let mut hello = String::new();
+        stream.read_line(&mut hello).unwrap();
+        let welcome = r#"{"welcome":{"version":"0.0.1","ready":true}}"#;
+        writeln!(stream.get_mut(), "{welcome}").unwrap();
+    });
+
+    let report = status(&home);
+    assert!(report.contains("daemon: running, unusable"), "{report}");
+    assert!(report.contains("v0.0.1"), "{report}");
+}
+
 fn status(home: &Home) -> String {
     let output = home
         .skillvolution()

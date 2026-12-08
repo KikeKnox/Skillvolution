@@ -110,3 +110,24 @@ fn installing_over_a_running_daemon_never_leaves_the_old_binary_serving() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_the_client_started_is_reaped_when_it_exits() {
+    let _turn = lock_env();
+    let home = Home::new();
+    home.install();
+    enter(&home);
+    drop(Client::connect_or_spawn(TIMEOUT).unwrap());
+    let daemons = system1_common::daemons(&home);
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+    let pid = daemons[0].0;
+
+    assert!(skillvolution::system1::shutdown_daemon(TIMEOUT).unwrap());
+    // A zombie keeps its /proc entry until its parent, this process, waits for it.
+    let deadline = Instant::now() + TIMEOUT;
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(Instant::now() < deadline, "daemon {pid} was never reaped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

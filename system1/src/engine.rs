@@ -101,10 +101,10 @@ impl ModelScorer {
     /// the calibration. The evaluation fits the calibration on these.
     pub fn raw_scores(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
         let model = self.model()?;
-        let query_vectors = chunks(query)
-            .iter()
-            .map(|chunk| model.embed_query(chunk))
-            .collect::<Result<Vec<_>>>()?;
+        let chunks = chunks(query);
+        let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
+        // One forward pass for every chunk: granite embeds a query as it embeds an item.
+        let query_vectors = model.embed(&chunks)?;
         let cache = self.cache.lock().unwrap();
         items
             .iter()

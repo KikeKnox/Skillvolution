@@ -26,8 +26,8 @@ const RETRY: Duration = Duration::from_millis(100);
 const RETRIES: u32 = 30;
 
 /// Installs the daemon binary, from `from` or from this version's release, has it download
-/// and verify the model, and enables System 1.
-pub fn install(from: Option<&Path>) -> Result<()> {
+/// and verify the model, and enables System 1 if `enable`.
+pub fn install(from: Option<&Path>, enable: bool) -> Result<()> {
     let target = binary_path()?;
     let dir = target.parent().expect("the binary path has a parent");
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -55,6 +55,10 @@ pub fn install(from: Option<&Path>) -> Result<()> {
         .with_context(|| format!("run {}", target.display()))?;
     if !status.success() {
         bail!("`skillvolution-system1 fetch` failed ({status})");
+    }
+    if !enable {
+        println!("System 1 is installed.");
+        return Ok(());
     }
     config::set_system1_enabled(&config::config_path()?, true)?;
     println!("System 1 is installed and enabled.");
@@ -158,11 +162,13 @@ fn get(url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The first file called `name` under `dir`, searching subdirectories too.
+/// The first file called `name` under `dir`, searching subdirectories too, but not through
+/// symbolic links, so a link loop in the archive cannot make it recurse forever.
 fn find_file(dir: &Path, name: &str) -> Result<Option<PathBuf>> {
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
             if let Some(found) = find_file(&path, name)? {
                 return Ok(Some(found));
             }
@@ -171,4 +177,24 @@ fn find_file(dir: &Path, name: &str) -> Result<Option<PathBuf>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_file_does_not_follow_a_symlink_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink(dir.path(), nested.join("loop")).unwrap();
+        fs::write(nested.join(BINARY), "binary").unwrap();
+
+        assert_eq!(
+            find_file(dir.path(), BINARY).unwrap(),
+            Some(nested.join(BINARY))
+        );
+        assert_eq!(find_file(dir.path(), "missing").unwrap(), None);
+    }
 }

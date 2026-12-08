@@ -32,9 +32,14 @@ ureq = "3"
 libc = "0.2"
 
 # Already in Cargo.lock through interprocess: the System 1 client starts the daemon without
-# handing it this process's standard handles.
+# handing it this process's standard handles, and checks who serves its pipe.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
 
 # The profile that 'dist' will build with
 [profile.dist]

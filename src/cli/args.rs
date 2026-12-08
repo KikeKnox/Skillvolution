@@ -65,6 +65,9 @@ pub(crate) enum System1Command {
         /// Copy this daemon binary instead of downloading the release (development and CI).
         #[arg(long, value_name = "FILE")]
         from: Option<PathBuf>,
+        /// Leave `enabled` as it is instead of turning System 1 on (what `update` does).
+        #[arg(long)]
+        keep_enabled_state: bool,
     },
     /// Delete the System 1 files and disable it. The vault is not touched.
     Remove,

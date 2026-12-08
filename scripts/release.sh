@@ -60,6 +60,11 @@ awk '
 command -v dist >/dev/null \
   || die "dist is not on PATH; install it with 'cargo install cargo-dist --locked' (see the dist docs)"
 
+# The identity sigmoid of an unfitted calibration lets almost no item reach System 1's
+# 0.700 threshold.
+grep -q '"fitted": *true' system1/calibration.json \
+  || die "system1/calibration.json is not fitted; run 'skillvolution-eval system1 --set calibration --fit' first"
+
 # --- Edits (undone on any failure, and on --dry-run) -------------------------
 
 restore() { git checkout -- "${FILES[@]}"; }

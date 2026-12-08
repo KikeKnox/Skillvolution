@@ -109,8 +109,11 @@ enabled = true
 
 `enabled` turns on the local semantic ranking of `search_skills` and `search_agents`
 (see [guide.md](guide.md#system-1)). Absent means `false`. `skillvolution system1
-install`, `enable`, `disable` and `remove` write it, preserving the rest of the file;
-the MCP server reads it once, at start. System 1 also needs the daemon binary at
+install`, `enable`, `disable` and `remove` write it, preserving the rest of the file.
+The MCP server reads it before every search: disabling applies from the next search, but
+enabling only reaches a server that started with System 1 enabled (restart the client
+otherwise, so the search tools ask for work descriptions). System 1 also needs the daemon
+binary at
 `~/.skillvolution/system1/bin/`: enabled without it, the search stays lexical. The model
 lives in `~/.skillvolution/system1/models/`.
 

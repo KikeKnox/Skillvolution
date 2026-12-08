@@ -65,15 +65,23 @@ pub fn status() -> Result<()> {
     let enabled = config::load(&config::config_path()?)?.system1_enabled;
     println!("installed: {}", yes_no(installed));
     println!("enabled: {}", yes_no(enabled));
-    match Client::connect(Duration::from_secs(2)) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let Ok(stream) = open_stream(deadline) else {
+        println!("daemon: not running");
+        println!("model verified: unknown (daemon not running)");
+        println!("version: {VERSION}");
+        return Ok(());
+    };
+    match Client::handshake(stream, deadline) {
         Ok(client) => {
             println!("daemon: running");
             // The daemon is ready only once its model passed verification.
             println!("model verified: {}", yes_no(client.ready()));
         }
-        Err(_) => {
-            println!("daemon: not running");
-            println!("model verified: unknown (daemon not running)");
+        // For instance a daemon of another version, which the next search replaces.
+        Err(err) => {
+            println!("daemon: running, unusable ({err:#})");
+            println!("model verified: unknown");
         }
     }
     println!("version: {VERSION}");
@@ -312,7 +320,67 @@ fn open_stream(deadline: Instant) -> Result<Stream> {
 fn connect_socket() -> Result<Stream> {
     let socket = socket_name()?;
     let name = socket.as_os_str().to_fs_name::<GenericFilePath>()?;
-    Stream::connect(name).context("connect to the System 1 daemon")
+    let stream = Stream::connect(name).context("connect to the System 1 daemon")?;
+    #[cfg(windows)]
+    check_pipe_server(&stream)?;
+    Ok(stream)
+}
+
+/// Fails unless the pipe's server runs as this user. Pipe names are machine-wide, so another
+/// user could create this one first and read the queries sent to it. (On Unix the socket is
+/// a file in this user's home.)
+#[cfg(windows)]
+fn check_pipe_server(stream: &Stream) -> Result<()> {
+    let server = stream
+        .peer_creds()?
+        .pid()
+        .context("the System 1 pipe has no server process")?;
+    if process_user(server)? != process_user(std::process::id())? {
+        bail!("the System 1 pipe is served by another user");
+    }
+    Ok(())
+}
+
+/// The SID of the user that process `pid` runs as, as bytes.
+#[cfg(windows)]
+fn process_user(pid: u32) -> Result<Vec<u8>> {
+    use std::io::Error;
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        Security::{GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    // SAFETY: every handle is checked before use and closed once; `buffer` is aligned for
+    // `TOKEN_USER` and outlives the SID it holds, which is copied out before returning.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(Error::last_os_error()).context("open the System 1 pipe's server");
+        }
+        let mut token = std::ptr::null_mut();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        CloseHandle(process);
+        if opened == 0 {
+            return Err(Error::last_os_error()).context("open the server's token");
+        }
+        // TOKEN_USER plus a SID of at most 68 bytes.
+        let mut buffer = [0u64; 32];
+        let mut len = 0;
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        if read == 0 {
+            return Err(Error::last_os_error()).context("read the server's user");
+        }
+        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let sid = std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize);
+        Ok(sid.to_vec())
+    }
 }
 
 /// Starts `skillvolution-system1 serve` in its own session, with no stdio, so it outlives
@@ -336,9 +404,11 @@ fn spawn_daemon() -> Result<()> {
         );
         stop_inheriting_stdio();
     }
-    command
+    let mut child = command
         .spawn()
         .context("start the System 1 daemon; is it installed?")?;
+    // Reaped when it exits; otherwise it would stay a zombie while this process lives.
+    thread::spawn(move || child.wait());
     Ok(())
 }
 

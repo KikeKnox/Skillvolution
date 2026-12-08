@@ -2,7 +2,7 @@
 //! cargo-dist installer (via `axoupdater`, which verifies the archive), after backing up
 //! the vault, then has the new binary refresh what `setup` wrote (`doctor --fix`).
 
-use crate::{config, system1, vault::Vault};
+use crate::{system1, vault::Vault};
 use anyhow::{Context, Result, anyhow, bail};
 use axoupdater::{AxoUpdater, UpdateRequest, Version};
 use std::path::{Path, PathBuf};
@@ -87,14 +87,14 @@ pub fn run(db: &Path, db_flag: Option<&Path>, args: UpdateArgs) -> Result<bool> 
         println!("Backed up the vault to {}.", backup.display());
     }
 
-    let system1_state = system1_state();
+    let system1_installed = system1::binary_path().is_ok_and(|path| path.exists());
     println!("Installing skillvolution v{target}...");
     let Some(result) = runtime.block_on(updater.run())? else {
         println!("skillvolution v{current} is up to date.");
         return Ok(true);
     };
     println!("Installed skillvolution v{}.", result.new_version);
-    let system1_ok = refresh_system1(&exe, db_flag, system1_state);
+    let system1_ok = !system1_installed || refresh_system1(&exe, db_flag);
 
     if args.no_setup {
         println!(
@@ -119,44 +119,23 @@ pub fn run(db: &Path, db_flag: Option<&Path>, args: UpdateArgs) -> Result<bool> 
     Ok(status.success() && system1_ok)
 }
 
-/// `Some(enabled)` when System 1 is installed, `None` when it is not.
-fn system1_state() -> Option<bool> {
-    let installed = system1::binary_path().is_ok_and(|path| path.exists());
-    let enabled = config::config_path()
-        .and_then(|path| config::load(&path))
-        .is_ok_and(|config| config.system1_enabled);
-    installed.then_some(enabled)
-}
-
-/// The `system1` subcommands that bring an installed System 1 to the new version and keep
-/// it as it was: `install` always enables, so a disabled one is disabled again.
-fn system1_steps(state: Option<bool>) -> &'static [&'static str] {
-    match state {
-        None => &[],
-        Some(true) => &["install"],
-        Some(false) => &["install", "disable"],
+/// Brings an installed System 1 to the new version with the new binary's `system1 install`,
+/// enabled or disabled as it was. A failure is reported, not fatal: the main binary is
+/// already updated, and `skillvolution system1 install` retries it.
+fn refresh_system1(exe: &Path, db_flag: Option<&Path>) -> bool {
+    println!("Updating System 1 (`skillvolution system1 install --keep-enabled-state`)...");
+    let mut command = Command::new(exe);
+    if let Some(db) = db_flag {
+        command.arg("--db").arg(db);
     }
-}
-
-/// Runs the new binary's `system1` steps. A failure is reported, not fatal: the main
-/// binary is already updated, and `skillvolution system1 install` retries it.
-fn refresh_system1(exe: &Path, db_flag: Option<&Path>, state: Option<bool>) -> bool {
-    for step in system1_steps(state) {
-        println!("Updating System 1 (`skillvolution system1 {step}`)...");
-        let mut command = Command::new(exe);
-        if let Some(db) = db_flag {
-            command.arg("--db").arg(db);
-        }
-        let done = command
-            .args(["system1", step])
-            .status()
-            .is_ok_and(|status| status.success());
-        if !done {
-            eprintln!("System 1 was not updated: run `skillvolution system1 install` to retry.");
-            return false;
-        }
+    let done = command
+        .args(["system1", "install", "--keep-enabled-state"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !done {
+        eprintln!("System 1 was not updated: run `skillvolution system1 install` to retry.");
     }
-    true
+    done
 }
 
 /// The running binary's version.
@@ -225,13 +204,6 @@ mod tests {
         assert!(check_not_downgrade(&v("0.7.0"), &v("0.6.0")).is_err());
         assert!(check_not_downgrade(&v("0.7.0"), &v("0.7.0")).is_ok());
         assert!(check_not_downgrade(&v("0.7.0"), &v("0.8.0")).is_ok());
-    }
-
-    #[test]
-    fn system1_is_refreshed_only_when_installed_and_keeps_enabled() {
-        assert!(system1_steps(None).is_empty());
-        assert_eq!(system1_steps(Some(true)), ["install"]);
-        assert_eq!(system1_steps(Some(false)), ["install", "disable"]);
     }
 
     #[test]
