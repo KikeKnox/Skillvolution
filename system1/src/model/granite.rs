@@ -6,15 +6,12 @@
 //! transformers' `modeling_modernbert.py`.
 
 use super::{
-    Embedder, attention_bias, encode, read_config, rotary_tables, self_attention, tokenizer,
-    unit_rows, weights,
+    Embedder, MAX_TOKENS, TokenEmbeddings, attention_bias, encode, read_config, rotary_tables,
+    self_attention, tokenizer, unit_rows, weights,
 };
 use anyhow::Result;
 use candle_core::{D, Device, IndexOp, Tensor};
-use candle_nn::{
-    Activation, Embedding, LayerNorm, Linear, Module, VarBuilder, embedding, layer_norm_no_bias,
-    linear_no_bias,
-};
+use candle_nn::{Activation, LayerNorm, Linear, VarBuilder, layer_norm_no_bias, linear_no_bias};
 use serde::Deserialize;
 use std::path::Path;
 use tokenizers::Tokenizer;
@@ -23,7 +20,6 @@ pub const REPO: &str = "ibm-granite/granite-embedding-97m-multilingual-r2";
 
 #[derive(Deserialize)]
 struct Config {
-    vocab_size: usize,
     hidden_size: usize,
     intermediate_size: usize,
     num_hidden_layers: usize,
@@ -69,10 +65,13 @@ impl Layer {
 }
 
 pub struct Granite {
-    embeddings: Embedding,
+    embeddings: TokenEmbeddings,
     embedding_norm: LayerNorm,
     layers: Vec<Layer>,
     final_norm: LayerNorm,
+    /// RoPE cos/sin tables for global and for local layers, for up to `MAX_TOKENS`.
+    global_rope: (Tensor, Tensor),
+    local_rope: (Tensor, Tensor),
     config: Config,
     tokenizer: Tokenizer,
 }
@@ -85,15 +84,14 @@ impl Granite {
         let layers = (0..config.num_hidden_layers)
             .map(|index| Layer::load(vb.pp(format!("layers.{index}")), &config, index))
             .collect::<Result<_>>()?;
+        let head_dim = hidden / config.num_attention_heads;
         Ok(Self {
-            embeddings: embedding(
-                config.vocab_size,
-                hidden,
-                vb.pp("embeddings.tok_embeddings"),
-            )?,
+            embeddings: TokenEmbeddings::load(repo_dir, "embeddings.tok_embeddings.weight")?,
             embedding_norm: layer_norm_no_bias(hidden, eps, vb.pp("embeddings.norm"))?,
             layers,
             final_norm: layer_norm_no_bias(hidden, eps, vb.pp("final_norm"))?,
+            global_rope: rotary_tables(MAX_TOKENS, head_dim, config.global_rope_theta, 1.0)?,
+            local_rope: rotary_tables(MAX_TOKENS, head_dim, config.local_rope_theta, 1.0)?,
             config,
             tokenizer: tokenizer(repo_dir)?,
         })
@@ -103,9 +101,6 @@ impl Granite {
     fn hidden_states(&self, ids: &Tensor, mask: &Tensor) -> Result<Tensor> {
         let config = &self.config;
         let seq = ids.dim(1)?;
-        let head_dim = config.hidden_size / config.num_attention_heads;
-        let global_rope = rotary_tables(seq, head_dim, config.global_rope_theta, 1.0)?;
-        let local_rope = rotary_tables(seq, head_dim, config.local_rope_theta, 1.0)?;
         let global_bias = attention_bias(mask)?;
         let local_bias =
             global_bias.broadcast_add(&window_bias(seq, config.local_attention / 2)?)?;
@@ -113,9 +108,9 @@ impl Granite {
         let mut xs = self.embeddings.forward(ids)?.apply(&self.embedding_norm)?;
         for layer in &self.layers {
             let (bias, (cos, sin)) = if layer.local {
-                (&local_bias, &local_rope)
+                (&local_bias, &self.local_rope)
             } else {
-                (&global_bias, &global_rope)
+                (&global_bias, &self.global_rope)
             };
             let normed = match &layer.attn_norm {
                 Some(norm) => xs.apply(norm)?,

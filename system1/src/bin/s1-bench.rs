@@ -1,5 +1,7 @@
 //! Measures one System 1 candidate model on real item descriptions: load time, the first call,
-//! the p50/p95 of later calls and the peak resident memory. Prints one JSON line.
+//! the p50/p95 of later calls and memory. Prints one JSON line. For embedders the timed call
+//! embeds only the query, since item vectors are cached; `docs_ms` is the one-time cost of
+//! embedding the documents.
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
@@ -70,28 +72,6 @@ impl Model {
             }
         })
     }
-
-    /// One request: embed the query and the documents (the cold-cache case), or score them.
-    /// Returns whether the output has one finite result per document.
-    fn call(&self, docs: &[&str]) -> Result<bool> {
-        let values: Vec<f32> = match self {
-            Self::Embedder(embedder) => {
-                let query = embedder.embed_query(QUERY)?;
-                let vectors = embedder.embed(docs)?;
-                ensure!(vectors.len() == docs.len(), "{} vectors", vectors.len());
-                query
-                    .into_iter()
-                    .chain(vectors.into_iter().flatten())
-                    .collect()
-            }
-            Self::Scorer(scorer) => {
-                let scores = scorer.score(QUERY, docs)?;
-                ensure!(scores.len() == docs.len(), "{} scores", scores.len());
-                scores
-            }
-        };
-        Ok(values.iter().all(|value| value.is_finite()))
-    }
 }
 
 #[derive(Deserialize)]
@@ -125,29 +105,62 @@ fn main() -> Result<()> {
     let model = Model::load(args.model, &repo_dir)?;
     let load_ms = elapsed_ms(start);
 
-    let start = Instant::now();
-    let mut ok = model.call(&docs)?;
-    let first_call_ms = elapsed_ms(start);
+    let mut report = json!({ "model": name, "load_ms": load_ms });
+    let ok = match &model {
+        Model::Embedder(embedder) => {
+            // Item vectors are cached, so a search embeds only the query...
+            let (first_ms, times, query_ok) =
+                time_calls(args.runs, || Ok(all_finite(&embedder.embed_query(QUERY)?)))?;
+            // ...and embedding the documents is the one-time cost of filling that cache.
+            let start = Instant::now();
+            let vectors = embedder.embed(&docs)?;
+            report["first_call_ms"] = json!(first_ms);
+            report["query_p50_ms"] = json!(percentile(&times, 0.50));
+            report["query_p95_ms"] = json!(percentile(&times, 0.95));
+            report["docs_ms"] = json!(elapsed_ms(start));
+            ensure!(vectors.len() == docs.len(), "{} vectors", vectors.len());
+            query_ok && vectors.iter().all(|vector| all_finite(vector))
+        }
+        Model::Scorer(scorer) => {
+            let (first_ms, times, ok) = time_calls(args.runs, || {
+                let scores = scorer.score(QUERY, &docs)?;
+                ensure!(scores.len() == docs.len(), "{} scores", scores.len());
+                Ok(all_finite(&scores))
+            })?;
+            report["first_call_ms"] = json!(first_ms);
+            report["p50_ms"] = json!(percentile(&times, 0.50));
+            report["p95_ms"] = json!(percentile(&times, 0.95));
+            ok
+        }
+    };
+    report["hwm_mb"] = json!(proc_status_mb("VmHWM"));
+    report["rss_anon_mb"] = json!(proc_status_mb("RssAnon"));
+    report["ok"] = json!(ok);
+    println!("{report}");
+    Ok(())
+}
 
-    let mut times = Vec::with_capacity(args.runs);
-    for _ in 0..args.runs {
+/// Times `call` once cold and then `runs` more times. Returns the cold time, the sorted later
+/// times and whether every call reported a sane output.
+fn time_calls(
+    runs: usize,
+    mut call: impl FnMut() -> Result<bool>,
+) -> Result<(f64, Vec<f64>, bool)> {
+    let start = Instant::now();
+    let mut ok = call()?;
+    let first_ms = elapsed_ms(start);
+    let mut times = Vec::with_capacity(runs);
+    for _ in 0..runs {
         let start = Instant::now();
-        ok &= model.call(&docs)?;
+        ok &= call()?;
         times.push(elapsed_ms(start));
     }
     times.sort_by(f64::total_cmp);
+    Ok((first_ms, times, ok))
+}
 
-    let report = json!({
-        "model": name,
-        "load_ms": load_ms,
-        "first_call_ms": first_call_ms,
-        "p50_ms": percentile(&times, 0.50),
-        "p95_ms": percentile(&times, 0.95),
-        "rss_mb": peak_rss_mb(),
-        "ok": ok,
-    });
-    println!("{report}");
-    Ok(())
+fn all_finite(values: &[f32]) -> bool {
+    values.iter().all(|value| value.is_finite())
 }
 
 fn elapsed_ms(start: Instant) -> f64 {
@@ -160,12 +173,14 @@ fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     sorted.get(rank.max(1) - 1).copied()
 }
 
-/// Peak resident memory in MiB (Linux `VmHWM`); `None` where `/proc` is not available.
-fn peak_rss_mb() -> Option<f64> {
+/// A memory figure from `/proc/self/status` in MiB: `VmHWM` is the peak resident set, which
+/// counts the memory-mapped weight file; `RssAnon` is the current anonymous (heap) memory.
+/// `None` where `/proc` is not available.
+fn proc_status_mb(key: &str) -> Option<f64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status
         .lines()
-        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
     let kib: f64 = line.trim().trim_end_matches("kB").trim().parse().ok()?;
     Some((kib / 1024.0).round())
 }
