@@ -21,6 +21,10 @@ def merge_claude(data_dir: Path) -> dict[str, list[str]]:
     return labels
 
 
+def strip_builtins(labels: dict, builtin_ids: set[str]) -> dict:
+    return {qid: [i for i in ids if i not in builtin_ids] for qid, ids in labels.items()}
+
+
 def build_gold(gpt: dict, claude: dict) -> dict[str, dict]:
     """gold = the labels when both agree exactly; otherwise null plus the ids they differ on."""
     gold = {}
@@ -62,8 +66,11 @@ def main() -> None:
     parser.add_argument("--data-dir", default="eval-data")
     data_dir = Path(parser.parse_args().data_dir)
 
-    gpt = load_json(data_dir / "labels.gpt.json")
-    claude = merge_claude(data_dir)
+    items = load_json(data_dir / "items.json")
+    # Built-in agents are out of the evaluation: drop them even if a labeler picked one.
+    builtin_ids = {item["id"] for item in items if item["builtin"]}
+    gpt = strip_builtins(load_json(data_dir / "labels.gpt.json"), builtin_ids)
+    claude = strip_builtins(merge_claude(data_dir), builtin_ids)
     missing = set(gpt) ^ set(claude)
     if missing:
         raise SystemExit(f"GPT and Claude do not label the same qids: {len(missing)} differ, e.g. {sorted(missing)[:3]}")
@@ -74,7 +81,7 @@ def main() -> None:
             if line.strip():
                 row = json.loads(line)
                 queries[row["qid"]] = row["query"]
-    descriptions = {item["id"]: item["description"] for item in load_json(data_dir / "items.json")}
+    descriptions = {item["id"]: item["description"] for item in items}
 
     gold = build_gold(gpt, claude)
     (data_dir / "gold.v1.json").write_text(json.dumps(gold, indent=1, ensure_ascii=False))

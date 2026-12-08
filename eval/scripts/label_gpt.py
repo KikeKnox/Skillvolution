@@ -16,6 +16,8 @@ from oc import run_gpt  # noqa: E402
 
 BATCH_SIZE = 10
 BATCH_RETRIES = 2
+MAX_QUOTA_FAILURES = 3  # consecutive; then stop instead of burning the remaining batches
+QUOTA_MARKERS = ("usage_limit", "usage limit", "rate limit", "rate_limit", "quota", "429")
 
 
 def load_queries(data_dir: Path) -> dict[str, str]:
@@ -30,7 +32,8 @@ def load_queries(data_dir: Path) -> dict[str, str]:
 
 
 def catalog_text(data_dir: Path) -> tuple[str, set[str]]:
-    items = json.loads((data_dir / "items.json").read_text())
+    # Built-in tier agents are always offered, so they are not part of the evaluation.
+    items = [item for item in json.loads((data_dir / "items.json").read_text()) if not item["builtin"]]
     text = "\n".join(f"- {item['id']}: {item['description']}" for item in items)
     return text, {item["id"] for item in items}
 
@@ -82,6 +85,7 @@ def main() -> None:
     print(f"{len(pending)} queries in {len(batches)} batches ({len(labels)} already labeled)", flush=True)
 
     failed = 0
+    quota_failures = 0
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {pool.submit(label_batch, batch, catalog, valid_ids): batch for batch in batches}
         for future in as_completed(futures):
@@ -90,8 +94,14 @@ def main() -> None:
                 labels.update(future.result())
             except RuntimeError as error:
                 failed += 1
-                print(f"FAILED batch {next(iter(batch))}..: {error}", flush=True)
+                print(f"FAILED batch {next(iter(batch))}..: {str(error)[:300]}", flush=True)
+                quota_failures = quota_failures + 1 if any(m in str(error).lower() for m in QUOTA_MARKERS) else 0
+                if quota_failures >= MAX_QUOTA_FAILURES:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    print(f"STOPPED: {quota_failures} consecutive quota errors; re-run after the quota resets", flush=True)
+                    break
                 continue
+            quota_failures = 0
             out_path.write_text(json.dumps(labels, indent=1, ensure_ascii=False))
             print(f"{len(labels)}/{len(queries)} labeled", flush=True)
     print(f"done: {len(labels)}/{len(queries)} labeled, {failed} failed batches (re-run to retry)", flush=True)

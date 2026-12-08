@@ -42,5 +42,5 @@ def run_gpt(prompt: str, attachments: list[Path]) -> str:
         text = _answer_text(done.stdout)
         if done.returncode == 0 and text:
             return text
-        last_error = f"exit {done.returncode}: {done.stderr[-300:]}"
+        last_error = f"exit {done.returncode}: {(done.stderr or done.stdout)[-500:]}"
     raise RuntimeError(last_error)
