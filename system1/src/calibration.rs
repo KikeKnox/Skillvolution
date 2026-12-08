@@ -6,8 +6,8 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Calibration {
-    a: f64,
-    b: f64,
+    pub a: f64,
+    pub b: f64,
 }
 
 impl Calibration {

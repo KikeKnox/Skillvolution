@@ -1,0 +1,198 @@
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use skillvolution_eval::system1_eval::{
+    Granite, Similarity, evaluate, fit, fit_logistic, write_calibration,
+};
+use skillvolution_system1::{calibration::Calibration, fetch::MODEL, paths::system1_dir};
+use std::{fs, path::Path};
+
+/// The share of the query's long words that appear in the item text: no model needed.
+struct WordOverlap;
+
+impl Similarity for WordOverlap {
+    fn similarities(&self, query: &str, texts: &[String]) -> anyhow::Result<Vec<f32>> {
+        let words: Vec<String> = query
+            .split_whitespace()
+            .filter(|w| w.len() > 3)
+            .map(str::to_lowercase)
+            .collect();
+        Ok(texts
+            .iter()
+            .map(|text| {
+                let text = text.to_lowercase();
+                let hits = words.iter().filter(|w| text.contains(w.as_str())).count();
+                hits as f32 / words.len().max(1) as f32
+            })
+            .collect())
+    }
+}
+
+fn item(id: &str, builtin: bool, description: &str, tags: &[&str]) -> Value {
+    let content = format!(
+        "## When to use\nBody for {id}\n## Procedure\n1. Apply it.\n## Pitfalls\n- None.\n## Verification\nRe-run.\n"
+    );
+    json!({
+        "id": id, "version": 1, "kind": if builtin { "agent" } else { "skill" },
+        "builtin": builtin, "description": description, "tags": tags,
+        "content_sha256": format!("{:x}", Sha256::digest(&content)), "content": content,
+    })
+}
+
+fn write_jsonl(path: &Path, rows: &[(&str, &str)]) {
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|(qid, query)| json!({"qid": qid, "query": query, "lang": "en"}).to_string())
+        .collect();
+    fs::write(path, lines.join("\n")).unwrap();
+}
+
+fn data_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let items = [
+        item(
+            "docker-healthchecks",
+            false,
+            "Use when a docker compose service needs healthcheck and restart tuning",
+            &["docker", "compose", "healthcheck"],
+        ),
+        item(
+            "sqlite-migrations",
+            false,
+            "Use when changing a sqlite schema with versioned migrations",
+            &["sqlite", "migrations", "schema"],
+        ),
+        item("sv-mid", true, "Built-in tier agent for docker work", &[]),
+    ];
+    fs::write(path("items.json"), serde_json::to_string(&items).unwrap()).unwrap();
+    fs::write(
+        path("split.json"),
+        json!({"seed": 1, "unseen": ["sqlite-migrations"], "clusters": []}).to_string(),
+    )
+    .unwrap();
+    write_jsonl(
+        &path("calibration.v1.jsonl"),
+        &[
+            ("c1", "docker compose healthcheck restart tuning"),
+            ("c2", "sqlite schema versioned migrations"),
+            ("c3", "recipe for a chocolate cake with frosting"),
+            ("c4", "disputed docker question"),
+        ],
+    );
+    write_jsonl(
+        &path("test.v1.jsonl"),
+        &[
+            ("t1", "tune docker compose healthcheck and restart"),
+            ("t2", "versioned sqlite schema migrations please"),
+            ("t3", "how to bake sourdough bread"),
+        ],
+    );
+    let gold = json!({
+        "c1": {"gold": ["docker-healthchecks"], "disputed": []},
+        "c2": {"gold": ["sqlite-migrations"], "disputed": []},
+        "c3": {"gold": [], "disputed": []},
+        "c4": {"gold": null, "disputed": ["docker-healthchecks"]},
+        "t1": {"gold": ["docker-healthchecks"], "disputed": []},
+        "t2": {"gold": ["sqlite-migrations"], "disputed": []},
+        "t3": {"gold": [], "disputed": []},
+    });
+    fs::write(path("gold.v1.json"), gold.to_string()).unwrap();
+    dir
+}
+
+/// A tiny linear congruential generator, so the synthetic data never changes.
+fn uniform(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    (*state >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[test]
+fn the_logistic_fit_recovers_known_parameters() {
+    let (a, b) = (8.0, -4.0);
+    let mut state = 7;
+    let samples: Vec<(f64, bool)> = (0..20_000)
+        .map(|_| {
+            let x = uniform(&mut state);
+            let p = 1.0 / (1.0 + (-(a * x + b)).exp());
+            (x, uniform(&mut state) < p)
+        })
+        .collect();
+    let (fitted_a, fitted_b) = fit_logistic(&samples).unwrap();
+    assert!((fitted_a - a).abs() < 0.5, "a = {fitted_a}");
+    assert!((fitted_b - b).abs() < 0.3, "b = {fitted_b}");
+}
+
+#[test]
+fn the_logistic_fit_stays_finite_on_separable_data() {
+    let samples: Vec<(f64, bool)> = (0..100)
+        .map(|i| {
+            if i % 2 == 0 {
+                (0.1, false)
+            } else {
+                (0.9, true)
+            }
+        })
+        .collect();
+    let (a, b) = fit_logistic(&samples).unwrap();
+    assert!(
+        a.is_finite() && b.is_finite() && a > 0.0,
+        "a = {a}, b = {b}"
+    );
+    assert!(a < 1000.0, "the ridge penalty keeps a bounded: {a}");
+}
+
+#[test]
+fn the_logistic_fit_refuses_no_samples() {
+    assert!(fit_logistic(&[]).is_err());
+}
+
+#[test]
+fn fit_writes_parameters_the_embedded_format_reads() {
+    let dir = data_dir();
+    let calibration = fit(dir.path(), &WordOverlap).unwrap();
+    assert!(calibration.a > 0.0, "{calibration:?}");
+
+    let out = dir.path().join("calibration.json");
+    write_calibration(&out, calibration).unwrap();
+    let saved: Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
+    assert_eq!(saved["fitted"], true);
+    assert_eq!(saved["a"], calibration.a);
+    assert_eq!(saved["b"], calibration.b);
+}
+
+#[test]
+fn evaluate_reports_system1_the_baseline_and_the_criteria() {
+    let dir = data_dir();
+    let calibration = Calibration { a: 10.0, b: -5.0 };
+    let report = evaluate(dir.path(), "test", &WordOverlap, calibration).unwrap();
+    assert!(report.contains("## System 1 (test"), "{report}");
+    assert!(report.contains("| Queries | 1 | 1 | 1 |"), "{report}");
+    assert!(report.contains("Best lexical baseline"), "{report}");
+    assert!(report.contains("## Stage 2 criteria"), "{report}");
+    // Both positives are found exactly and the negative gets nothing.
+    assert!(
+        report.contains("| Exact set | 100.0 % | 100.0 % | - |"),
+        "{report}"
+    );
+    assert!(
+        report.contains("| False positives | - | - | 0.0 % |"),
+        "{report}"
+    );
+}
+
+#[test]
+#[ignore = "needs the verified granite model in ~/.skillvolution/system1/models"]
+fn granite_scores_a_related_text_above_an_unrelated_one() {
+    let model_dir = MODEL.dir(&system1_dir().unwrap().join("models"));
+    let granite = Granite::load(&model_dir).unwrap();
+    let texts = [
+        "Query CSV and Parquet files with DuckDB SQL".to_owned(),
+        "Bake sourdough bread at home".to_owned(),
+    ];
+    let scores = granite
+        .similarities("Run SQL over a large parquet file", &texts)
+        .unwrap();
+    assert!(scores[0] > scores[1], "{scores:?}");
+}

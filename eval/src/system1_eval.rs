@@ -1,0 +1,347 @@
+//! Fits the System 1 calibration and scores System 1 against the gold sets, in process:
+//! no daemon, only the items of `items.json` that are not built-in agents.
+
+use crate::{
+    baseline::{self, Predictions},
+    data::{Gold, Query, load_gold, load_queries, load_unseen},
+    items::{Item, load_items},
+    metrics::{Prediction, exact_vector, paired_bootstrap, report},
+};
+use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
+use skillvolution_system1::{
+    cache::{ITEM_TEXT_VERSION, VectorCache},
+    calibration::Calibration,
+    daemon::ItemScorer,
+    engine::ModelScorer,
+    fetch::MODEL,
+    model::{Scorer, gte_reranker::GteReranker},
+    protocol::{ItemRef, ItemText},
+};
+use std::{collections::BTreeSet, fs, path::Path, thread::sleep, time::Duration};
+
+/// The MCP's score threshold (`THRESHOLD` in `src/mcp/system1_search.rs`).
+const THRESHOLD: f32 = 0.700;
+/// The part of an item's body that is scored, as in the MCP (`BODY_CHARS`).
+const BODY_CHARS: usize = 2000;
+/// Configuration B reranks this many of the best embedding matches.
+const RERANK_TOP: usize = 15;
+/// The stage 2 bar: points of exact-set accuracy on unseen items over the best baseline.
+const REQUIRED_GAIN_POINTS: f64 = 5.0;
+
+/// Ridge penalty on `a` and `b`: it keeps the fit finite when the classes separate.
+const L2: f64 = 1e-3;
+const MAX_ITERATIONS: usize = 100;
+const STEP_TOLERANCE: f64 = 1e-9;
+
+/// A raw score per item for a query: a cosine similarity, or a reranker logit.
+pub trait Similarity {
+    /// One score per text, in order. `f32::NEG_INFINITY` means "never suggested".
+    fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>>;
+}
+
+/// Configuration A: granite embeddings, as the daemon scores them.
+pub struct Granite {
+    scorer: ModelScorer,
+    // Keeps the vector cache's files alive for as long as the scorer uses them.
+    _cache_dir: tempfile::TempDir,
+}
+
+impl Granite {
+    /// Loads the model from `model_dir`, which must pass the pin's verification.
+    pub fn load(model_dir: &Path) -> Result<Self> {
+        let cache_dir = tempfile::tempdir()?;
+        let cache = VectorCache::open(cache_dir.path(), &MODEL.id(), ITEM_TEXT_VERSION)?;
+        let scorer = ModelScorer::start(&MODEL, model_dir.to_path_buf(), cache)?;
+        for _ in 0..600 {
+            if scorer.ready() {
+                return Ok(Self {
+                    scorer,
+                    _cache_dir: cache_dir,
+                });
+            }
+            sleep(Duration::from_millis(100));
+        }
+        bail!(
+            "the System 1 model did not load from {}",
+            model_dir.display()
+        )
+    }
+}
+
+impl Similarity for Granite {
+    fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>> {
+        let refs: Vec<ItemRef> = texts
+            .iter()
+            .map(|text| ItemRef {
+                id: String::new(),
+                version: 0,
+                hash: format!("{:x}", Sha256::digest(text.as_bytes())),
+            })
+            .collect();
+        let missing: BTreeSet<String> = self.scorer.missing(&refs).into_iter().collect();
+        let new_texts = refs
+            .iter()
+            .zip(texts)
+            .filter(|(item, _)| missing.contains(&item.hash))
+            .map(|(item, text)| ItemText {
+                hash: item.hash.clone(),
+                text: text.clone(),
+            })
+            .collect();
+        self.scorer.add_texts(new_texts);
+        let scores = self.scorer.raw_scores(query, &refs)?;
+        Ok(scores.into_iter().map(|(_, score)| score).collect())
+    }
+}
+
+/// Reference configuration B: the gte reranker over the `RERANK_TOP` best granite matches.
+/// It is not pinned or verified like the daemon's model: it only feeds the report.
+pub struct GraniteGte {
+    granite: Granite,
+    reranker: GteReranker,
+}
+
+impl GraniteGte {
+    pub fn load(model_dir: &Path, reranker_dir: &Path) -> Result<Self> {
+        Ok(Self {
+            granite: Granite::load(model_dir)?,
+            reranker: GteReranker::load(reranker_dir)?,
+        })
+    }
+}
+
+impl Similarity for GraniteGte {
+    fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>> {
+        let cosines = self.granite.similarities(query, texts)?;
+        let mut best: Vec<usize> = (0..texts.len()).collect();
+        best.sort_by(|&x, &y| cosines[y].total_cmp(&cosines[x]));
+        best.truncate(RERANK_TOP);
+        let docs: Vec<&str> = best.iter().map(|&i| texts[i].as_str()).collect();
+        let logits = self.reranker.score(query, &docs)?;
+        let mut scores = vec![f32::NEG_INFINITY; texts.len()];
+        for (&index, logit) in best.iter().zip(logits) {
+            scores[index] = logit;
+        }
+        Ok(scores)
+    }
+}
+
+/// Fits `p = sigmoid(a·x + b)` on the non-disputed queries of `data_dir`'s calibration set.
+pub fn fit(data_dir: &Path, sim: &dyn Similarity) -> Result<Calibration> {
+    let data = Data::load(data_dir)?;
+    let queries = load_queries(&data_dir.join("calibration.v1.jsonl"))?;
+    let raw = data.raw_scores(sim, &queries)?;
+    let mut samples = Vec::new();
+    for (query, scores) in queries.iter().zip(&raw) {
+        let Some(gold_ids) = data.gold.get(&query.qid).and_then(|e| e.gold.as_ref()) else {
+            continue;
+        };
+        let pairs = data.items.iter().zip(scores).filter(|(_, x)| x.is_finite());
+        samples.extend(pairs.map(|(item, &x)| (f64::from(x), gold_ids.contains(&item.id))));
+    }
+    let (a, b) = fit_logistic(&samples)?;
+    Ok(Calibration { a, b })
+}
+
+/// Writes the fitted parameters where `Calibration::embedded` reads them.
+pub fn write_calibration(path: &Path, calibration: Calibration) -> Result<()> {
+    let json = serde_json::json!({"a": calibration.a, "b": calibration.b, "fitted": true});
+    fs::write(path, format!("{json}\n")).with_context(|| format!("write {}", path.display()))
+}
+
+/// Logistic regression of the labels on one feature by Newton's method with step halving.
+/// The ridge penalty `L2` keeps `a` and `b` finite on separable data; `MAX_ITERATIONS`
+/// bounds the rest.
+pub fn fit_logistic(samples: &[(f64, bool)]) -> Result<(f64, f64)> {
+    if samples.is_empty() {
+        bail!("no (query, item) pairs to fit the calibration on");
+    }
+    let (mut a, mut b) = (0.0, 0.0);
+    let mut loss = penalized_loss(samples, a, b);
+    for _ in 0..MAX_ITERATIONS {
+        let (mut grad_a, mut grad_b) = (L2 * a, L2 * b);
+        let (mut h_aa, mut h_ab, mut h_bb) = (L2, 0.0, L2);
+        for &(x, label) in samples {
+            let p = sigmoid(a * x + b);
+            let residual = p - f64::from(label);
+            let weight = p * (1.0 - p);
+            grad_a += residual * x;
+            grad_b += residual;
+            h_aa += weight * x * x;
+            h_ab += weight * x;
+            h_bb += weight;
+        }
+        let det = h_aa * h_bb - h_ab * h_ab;
+        let (delta_a, delta_b) = (
+            (h_bb * grad_a - h_ab * grad_b) / det,
+            (h_aa * grad_b - h_ab * grad_a) / det,
+        );
+        let mut step = 1.0;
+        let mut next = penalized_loss(samples, a - delta_a, b - delta_b);
+        while next > loss && step > STEP_TOLERANCE {
+            step /= 2.0;
+            next = penalized_loss(samples, a - step * delta_a, b - step * delta_b);
+        }
+        if next > loss {
+            break;
+        }
+        a -= step * delta_a;
+        b -= step * delta_b;
+        loss = next;
+        if (step * delta_a).abs().max((step * delta_b).abs()) < STEP_TOLERANCE {
+            break;
+        }
+    }
+    Ok((a, b))
+}
+
+fn penalized_loss(samples: &[(f64, bool)], a: f64, b: f64) -> f64 {
+    let nll: f64 = samples
+        .iter()
+        .map(|&(x, label)| {
+            let z = a * x + b;
+            z.max(0.0) + (-z.abs()).exp().ln_1p() - f64::from(label) * z
+        })
+        .sum();
+    nll + L2 / 2.0 * (a * a + b * b)
+}
+
+fn sigmoid(z: f64) -> f64 {
+    1.0 / (1.0 + (-z).exp())
+}
+
+/// Scores `set` (`test` or `calibration`) with `calibration` and returns a markdown report
+/// that includes the comparison with the best lexical baseline and the stage 2 verdict.
+pub fn evaluate(
+    data_dir: &Path,
+    set: &str,
+    sim: &dyn Similarity,
+    calibration: Calibration,
+) -> Result<String> {
+    let data = Data::load(data_dir)?;
+    let unseen = load_unseen(&data_dir.join("split.json"))?;
+    let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
+    let raw = data.raw_scores(sim, &queries)?;
+    let preds = data.suggestions(&queries, &raw, calibration);
+    let system = report(&data.gold, &preds, &queries, &unseen);
+
+    let lexical = baseline::predict(data_dir, set)?;
+    let Predictions { cutoff, hook, bm25 } = lexical;
+    let hook_report = report(&data.gold, &hook, &queries, &unseen);
+    let bm25_report = report(&data.gold, &bm25, &queries, &unseen);
+    let (name, best_preds, best) = if bm25_report.unseen.exact > hook_report.unseen.exact {
+        ("BM25", bm25, bm25_report)
+    } else {
+        ("hook gate", hook, hook_report)
+    };
+
+    let unseen_of = |p: &[Prediction]| unseen_positives(&data.gold, p, &unseen);
+    let gain = paired_bootstrap(
+        &exact_vector(&data.gold, &unseen_of(&preds)),
+        &exact_vector(&data.gold, &unseen_of(&best_preds)),
+    );
+    let gain_points = (system.unseen.exact - best.unseen.exact) * 100.0;
+    let significant = gain.low > 0.0;
+    let fp_ok = system.negatives.fp_rate <= best.negatives.fp_rate
+        && system.negatives.fp_rate_es <= best.negatives.fp_rate_es;
+    let verdict = |ok: bool| if ok { "met" } else { "NOT met" };
+
+    Ok(format!(
+        "## System 1 ({set}, a={:.3}, b={:.3}, threshold {THRESHOLD:.3})\n\n{}\n\
+         ## Best lexical baseline: {name} (BM25 cutoff {cutoff:.3})\n\n{}\n\
+         ## Stage 2 criteria\n\n\
+         - Unseen exact set, System 1 minus {name}: {gain_points:+.1} points; paired 95 % interval {:+.1} to {:+.1}. \
+         Needs at least +{REQUIRED_GAIN_POINTS:.0} with the interval above 0: {}.\n\
+         - False positives on negatives (all {:.1} %, es {:.1} %) at most the baseline's (all {:.1} %, es {:.1} %): {}.\n",
+        calibration.a,
+        calibration.b,
+        system.to_markdown(),
+        best.to_markdown(),
+        gain.low * 100.0,
+        gain.high * 100.0,
+        verdict(gain_points >= REQUIRED_GAIN_POINTS && significant),
+        system.negatives.fp_rate * 100.0,
+        system.negatives.fp_rate_es * 100.0,
+        best.negatives.fp_rate * 100.0,
+        best.negatives.fp_rate_es * 100.0,
+        verdict(fp_ok),
+    ))
+}
+
+/// The items to score, with the gold, loaded from `data_dir`.
+struct Data {
+    items: Vec<Item>,
+    texts: Vec<String>,
+    gold: Gold,
+}
+
+impl Data {
+    fn load(data_dir: &Path) -> Result<Self> {
+        let items: Vec<Item> = load_items(&data_dir.join("items.json"))?
+            .into_iter()
+            .filter(|item| !item.builtin)
+            .collect();
+        let texts = items.iter().map(item_text).collect();
+        let gold = load_gold(&data_dir.join("gold.v1.json"))?;
+        Ok(Self { items, texts, gold })
+    }
+
+    /// Raw scores of every item for each query, in the order of `queries` and `items`.
+    fn raw_scores(&self, sim: &dyn Similarity, queries: &[Query]) -> Result<Vec<Vec<f32>>> {
+        queries
+            .iter()
+            .map(|q| sim.similarities(&q.query, &self.texts))
+            .collect()
+    }
+
+    /// The items at or above the threshold for each query, best first, with their `p`.
+    fn suggestions(
+        &self,
+        queries: &[Query],
+        raw: &[Vec<f32>],
+        calibration: Calibration,
+    ) -> Vec<Prediction> {
+        queries
+            .iter()
+            .zip(raw)
+            .map(|(query, scores)| {
+                let mut hits: Vec<(&str, f32)> = self
+                    .items
+                    .iter()
+                    .zip(scores)
+                    .map(|(item, &x)| (item.id.as_str(), calibration.p(x)))
+                    .filter(|&(_, p)| p >= THRESHOLD)
+                    .collect();
+                hits.sort_by(|x, y| y.1.total_cmp(&x.1));
+                Prediction {
+                    qid: query.qid.clone(),
+                    ids: hits.iter().map(|(id, _)| (*id).to_owned()).collect(),
+                    scores: Some(hits.iter().map(|&(_, p)| p).collect()),
+                }
+            })
+            .collect()
+    }
+}
+
+/// What the MCP scores for an item: description, tags and the start of the body.
+fn item_text(item: &Item) -> String {
+    let body: String = item.content.chars().take(BODY_CHARS).collect();
+    format!("{}\n{}\n{}", item.description, item.tags.join(" "), body)
+}
+
+/// The predictions of the positive queries that have an unseen item in their gold.
+fn unseen_positives(
+    gold: &Gold,
+    preds: &[Prediction],
+    unseen: &BTreeSet<String>,
+) -> Vec<Prediction> {
+    preds
+        .iter()
+        .filter(|p| {
+            let ids = gold.get(&p.qid).and_then(|e| e.gold.as_ref());
+            ids.is_some_and(|ids| ids.iter().any(|id| unseen.contains(id)))
+        })
+        .cloned()
+        .collect()
+}

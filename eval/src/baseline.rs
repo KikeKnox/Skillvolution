@@ -33,14 +33,19 @@ pub struct Baseline {
     pub bm25_minus_hook: Diff,
 }
 
-/// Measures both variants on `set` (`test` or `calibration`) from the files in `data_dir`,
-/// and writes `baseline.v1.json` there.
-pub fn run(data_dir: &Path, set: &str) -> Result<Baseline> {
+/// What each lexical variant suggested for the queries of a set.
+pub struct Predictions {
+    pub cutoff: f32,
+    pub hook: Vec<Prediction>,
+    pub bm25: Vec<Prediction>,
+}
+
+/// Runs both variants on `set` (`test` or `calibration`) from the files in `data_dir`.
+pub fn predict(data_dir: &Path, set: &str) -> Result<Predictions> {
     let items: Vec<Item> = load_items(&data_dir.join("items.json"))?
         .into_iter()
         .filter(|item| !item.builtin)
         .collect();
-    let unseen = load_unseen(&data_dir.join("split.json"))?;
     let gold = load_gold(&data_dir.join("gold.v1.json"))?;
     let calibration = load_queries(&data_dir.join("calibration.v1.jsonl"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
@@ -49,8 +54,19 @@ pub fn run(data_dir: &Path, set: &str) -> Result<Baseline> {
     let vault = vault_with(&dir.path().join("skills.db"), &items)?;
 
     let cutoff = tune_cutoff(&gold, &search_hits(&vault, &calibration)?);
-    let hook = hook_predictions(&vault, &queries)?;
-    let bm25 = apply_cutoff(search_hits(&vault, &queries)?, cutoff);
+    Ok(Predictions {
+        cutoff,
+        hook: hook_predictions(&vault, &queries)?,
+        bm25: apply_cutoff(search_hits(&vault, &queries)?, cutoff),
+    })
+}
+
+/// Measures both variants on `set` and writes `baseline.v1.json` in `data_dir`.
+pub fn run(data_dir: &Path, set: &str) -> Result<Baseline> {
+    let unseen = load_unseen(&data_dir.join("split.json"))?;
+    let gold = load_gold(&data_dir.join("gold.v1.json"))?;
+    let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
+    let Predictions { cutoff, hook, bm25 } = predict(data_dir, set)?;
     let baseline = Baseline {
         set: set.to_owned(),
         cutoff,

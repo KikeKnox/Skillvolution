@@ -88,6 +88,18 @@ impl ItemScorer for ModelScorer {
     }
 
     fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+        let mut scores = self.raw_scores(query, items)?;
+        for (_, score) in &mut scores {
+            *score = self.calibration.p(*score);
+        }
+        Ok(scores)
+    }
+}
+
+impl ModelScorer {
+    /// `(id, best cosine over the query's chunks)` for each item, in order: `score` before
+    /// the calibration. The evaluation fits the calibration on these.
+    pub fn raw_scores(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
         let model = self.model()?;
         let query_vectors = chunks(query)
             .iter()
@@ -104,7 +116,7 @@ impl ItemScorer for ModelScorer {
                     .iter()
                     .map(|chunk| dot(chunk, vector))
                     .fold(f32::NEG_INFINITY, f32::max);
-                Ok((item.id.clone(), self.calibration.p(best)))
+                Ok((item.id.clone(), best))
             })
             .collect()
     }
