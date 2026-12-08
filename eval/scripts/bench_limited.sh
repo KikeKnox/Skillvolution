@@ -5,9 +5,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-cargo build --release -p skillvolution-system1
+cargo build --release -p skillvolution-system1 --example s1-bench
 
-BIN=target/release/s1-bench
+BIN=target/release/examples/s1-bench
 ITEMS=eval-data/items.json
 OUT=eval-data/bench.v1.jsonl
 : > "$OUT"

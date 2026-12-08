@@ -380,6 +380,38 @@ plus the distinctive words of an error) even when the user writes in another lan
 Details: [docs/architecture.md#search-ranking](architecture.md#search-ranking) and
 [#prompt-hook](architecture.md#prompt-hook).
 
+## System 1
+
+By default `search_skills` and `search_agents` rank by keywords (lexical). System 1 is an
+optional local embedding model that ranks by meaning instead, so a plain-language
+description of your work finds the right skill or agent without sharing its words. It is
+off until you install it.
+
+```bash
+skillvolution system1 install   # download the daemon and the model, and turn it on
+skillvolution system1 status    # installed, enabled, daemon running, model verified
+skillvolution system1 disable   # back to lexical search; keeps the files
+skillvolution system1 enable
+skillvolution system1 remove    # stop the daemon, delete the files, turn it off
+```
+
+- **What changes.** With System 1 enabled when the MCP server starts, the search tools
+  take a work description of up to 2,000 characters and return only items with a
+  calibrated `score` of 0.700 or more, marked `engine: "system1"`. Otherwise results come
+  from the keyword ranking, marked `engine: "lexical"`. The built-in agents (sv-high,
+  sv-mid, sv-low) are never scored. Restart your client after enabling or disabling.
+- **Cost.** The model download is about 200-400 MB, stored in
+  `~/.skillvolution/system1/models/`, plus the daemon binary. While running, the daemon
+  uses about 0.5 GB of RAM. It starts on demand, serves every MCP session of your user,
+  and exits 60 seconds after the last one closes; nothing runs when no client is open.
+- **Model.** granite-embedding-97m-multilingual-r2, pinned by revision and SHA-256 and
+  verified on download and before use. Runs on the CPU.
+- **Privacy.** Everything stays on your machine: the only network use is downloading the
+  binary and the model at install time. The text of your queries is never stored or
+  logged.
+- **Upgrades.** `skillvolution update` also updates an installed System 1 (and keeps it
+  disabled if you had disabled it).
+
 ## Upgrading
 
 ```bash

@@ -125,6 +125,26 @@ From `src/vault/schema.sql` (current schema v10):
 - When the schema is already current the vault opens without taking a write lock, so concurrent read-only opens don't serialize.
 - `hook_state`/`devin_hook_state` rows older than 30 days are pruned; `events` rows older than 180 days are pruned at most once a day (`vault_meta`); `event_counts` and `event_totals` are never pruned.
 
+## System 1
+
+An optional second ranking, split in two crates. `skillvolution` (the client, `src/system1/`)
+depends on `skillvolution-system1` with the `protocol` feature only: the messages and the
+socket location, never the model code. The `skillvolution-system1` binary (features `daemon`
+and `engine`, built on candle, CPU only) is a separate release artifact that `system1
+install` downloads into `~/.skillvolution/system1/bin/`; both crates share one version.
+
+- **Daemon.** One per user, on a local socket. It embeds items and the query with
+  granite-embedding-97m-multilingual-r2, pinned by revision and file SHA-256 and verified
+  before use, and returns a calibrated score. It lives while any MCP connection is open,
+  plus 60 seconds, then exits. Query text is held in memory for the request only.
+- **MCP.** The server decides once, at start, whether System 1 is enabled (config
+  `[system1] enabled` and the binary present). If so, `search_skills` and `search_agents`
+  take a description of up to 2,000 characters and return the items scoring 0.700 or
+  more with `engine: "system1"`; otherwise they use the lexical ranking below with
+  `engine: "lexical"`. The built-in agents (sv-high, sv-mid, sv-low) are never scored.
+- **Update.** `update` runs the new binary's `system1 install` when System 1 is
+  installed, so client and daemon never differ in version.
+
 ## Search ranking
 
 From `src/vault/search.rs`:

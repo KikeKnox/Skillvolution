@@ -769,8 +769,12 @@ In order:
    gets its skills, hooks, and plugin refreshed. Agents past the promotion thresholds
    are promoted too, as `doctor --fix` always does. `--no-setup` skips this step.
    Project-level installs are not refreshed; rerun `setup --project DIR` for each.
+5. When [System 1](guide.md#system-1) is installed, runs the new binary's `system1 install`
+   so the daemon matches the new version (a disabled System 1 stays disabled). A failure
+   here is reported and makes the exit status 1, but leaves the updated main binary in
+   place; `skillvolution system1 install` retries it. This runs even with `--no-setup`.
 
-Exits 1 on any error, or when that `doctor --fix` reports a failure. Set `GITHUB_TOKEN`
+Exits 1 on any error, or when that `doctor --fix` or the System 1 step reports a failure. Set `GITHUB_TOKEN`
 if the anonymous GitHub API rate limit gets in the way.
 
 ```bash
@@ -782,6 +786,32 @@ skillvolution update
 # Installed skillvolution v0.8.0.
 # Refreshing the configured clients (`skillvolution doctor --fix`)...
 ```
+
+## system1
+
+```
+skillvolution system1 install [--from FILE]
+skillvolution system1 remove
+skillvolution system1 enable
+skillvolution system1 disable
+skillvolution system1 status
+```
+
+Manages System 1, the optional local semantic ranking for `search_skills` and
+`search_agents` (see [guide.md](guide.md#system-1)). Files live under
+`~/.skillvolution/system1/`; the vault is never touched.
+
+- `install` downloads `skillvolution-system1-<target>.tar.xz` (`.zip` on Windows) and its
+  `.sha256` from this version's GitHub release, checks the hash, puts the binary in
+  `~/.skillvolution/system1/bin/`, stops a running daemon, has the daemon binary download
+  and verify the model, and sets `enabled = true`. `--from FILE` copies a local
+  `skillvolution-system1` binary instead of downloading it (the model is still fetched).
+- `remove` stops the daemon, deletes `~/.skillvolution/system1/` (binary and model) and
+  sets `enabled = false`.
+- `enable` / `disable` flip `enabled` in `config.toml` and keep the files. `enable` fails
+  when System 1 is not installed.
+- `status` prints `installed`, `enabled`, whether the daemon is running, whether its model
+  is verified, and the version. It never starts the daemon.
 
 ## MCP tools
 

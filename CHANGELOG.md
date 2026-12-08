@@ -7,6 +7,12 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+### Added
+
+- System 1, an optional local semantic ranking for `search_skills` and `search_agents`: `skillvolution system1 install | remove | enable | disable | status`. Searches take a work description of up to 2,000 characters and return items with a calibrated `score` and `engine` (`system1` or `lexical`). It needs the new `skillvolution-system1` release artifact and a model download of a few hundred MB, and uses about 0.5 GB of RAM while the daemon runs. Documented in the guide.
+- Releases now ship `skillvolution-system1-<target>` archives (with `.sha256`) for every target, versioned in lockstep with `skillvolution`; `scripts/release.sh` bumps both.
+- `skillvolution update` also updates System 1 when it is installed, and keeps it disabled if it was.
+
 ### Changed
 
 - The vault now defaults to `~/.skillvolution/skills.db`. An existing vault stays where it is: its path is recorded once as `vault` in `~/.skillvolution/config.toml`.

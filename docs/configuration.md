@@ -99,6 +99,21 @@ automatically. A database written by a newer version refuses to open. See
 [guide.md](guide.md#where-the-vault-lives) for `relocate` and the network-filesystem
 warning.
 
+## System 1
+
+```toml
+# ~/.skillvolution/config.toml
+[system1]
+enabled = true
+```
+
+`enabled` turns on the local semantic ranking of `search_skills` and `search_agents`
+(see [guide.md](guide.md#system-1)). Absent means `false`. `skillvolution system1
+install`, `enable`, `disable` and `remove` write it, preserving the rest of the file;
+the MCP server reads it once, at start. System 1 also needs the daemon binary at
+`~/.skillvolution/system1/bin/`: enabled without it, the search stays lexical. The model
+lives in `~/.skillvolution/system1/models/`.
+
 ## Project key
 
 `serve`, `hook session-start`, `hook prompt`, and `publish_skill`'s `scope: "project"` resolve the

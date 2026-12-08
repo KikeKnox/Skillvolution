@@ -58,6 +58,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --locked --release --target ${{ matrix.target }}
+      - run: cargo build --locked --release --target ${{ matrix.target }} -p skillvolution-system1
       - run: ./target/${{ matrix.target }}/release/skillvolution update --help
 
   test:
@@ -77,9 +78,10 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo build --locked --all-targets
+      - run: cargo build --locked -p skillvolution-system1
       - name: Run tests
         shell: bash
-        run: cargo test --locked --no-fail-fast 2>&1 | tee target/test.log
+        run: cargo test --locked --workspace --no-fail-fast 2>&1 | tee target/test.log
       # Job logs need a signed-in collaborator, but check-run annotations are
       # public: surface each failing test's output as one so it can be read
       # from the PR (or the annotations API) without log access.

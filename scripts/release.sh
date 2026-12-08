@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/KikeKnox/Skillvolution"
-FILES=(Cargo.toml Cargo.lock CHANGELOG.md)
+FILES=(Cargo.toml system1/Cargo.toml Cargo.lock CHANGELOG.md)
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -67,19 +67,25 @@ trap '[ "${edited:-0}" = 1 ] && restore' EXIT
 edited=1
 
 # Only the first `version =` inside [package]: dependency versions stay as they are.
-awk -v v="$version" '
-  /^\[package\]/ { in_package = 1 }
-  /^\[/ && !/^\[package\]/ { in_package = 0 }
-  in_package && !done && /^version = / { print "version = \"" v "\""; done = 1; next }
-  { print }
-' Cargo.toml > Cargo.toml.new && mv Cargo.toml.new Cargo.toml
+# skillvolution-system1 is released in lockstep: `system1 install` downloads the daemon
+# of the same version as the client.
+for manifest in Cargo.toml system1/Cargo.toml; do
+  awk -v v="$version" '
+    /^\[package\]/ { in_package = 1 }
+    /^\[/ && !/^\[package\]/ { in_package = 0 }
+    in_package && !done && /^version = / { print "version = \"" v "\""; done = 1; next }
+    { print }
+  ' "$manifest" > "$manifest.new" && mv "$manifest.new" "$manifest"
+done
 
 cargo update --workspace --offline || cargo update --workspace
-awk -v v="$version" '
-  $0 == "name = \"skillvolution\"" { seen = 1; next }
-  seen { found = ($0 == "version = \"" v "\""); exit }
-  END { exit !found }
-' Cargo.lock || die "Cargo.lock does not list skillvolution $version"
+for package in skillvolution skillvolution-system1; do
+  awk -v name="$package" -v v="$version" '
+    $0 == "name = \"" name "\"" { seen = 1; next }
+    seen { found = ($0 == "version = \"" v "\""); exit }
+    END { exit !found }
+  ' Cargo.lock || die "Cargo.lock does not list $package $version"
+done
 
 today=$(date -u +%Y-%m-%d)
 awk -v tag="$tag" -v today="$today" '
@@ -98,7 +104,7 @@ git diff --stat
 if [ "$dry_run" = 1 ]; then
   restore
   edited=0
-  echo "Dry run: $tag checks passed; Cargo.toml, Cargo.lock and CHANGELOG.md restored. Nothing committed, tagged or pushed."
+  echo "Dry run: $tag checks passed; Cargo.toml, system1/Cargo.toml, Cargo.lock and CHANGELOG.md restored. Nothing committed, tagged or pushed."
   exit 0
 fi
 

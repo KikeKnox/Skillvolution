@@ -5,8 +5,10 @@ edition = "2024"
 rust-version = "1.88"
 publish = false
 
+# Only the daemon binary is a release artifact; the installers belong to `skillvolution`.
 [package.metadata.dist]
-dist = false
+dist = true
+installers = []
 
 # `protocol` is what a client needs (messages and the socket location), `daemon` adds the
 # socket server without any model, and `engine` adds the model code and the binaries. The
@@ -50,9 +52,10 @@ name = "skillvolution-system1"
 path = "src/main.rs"
 required-features = ["engine"]
 
-[[bin]]
+# A development tool, an example so that `dist` does not package it.
+[[example]]
 name = "s1-bench"
-path = "src/bin/s1-bench.rs"
+path = "examples/s1-bench.rs"
 required-features = ["engine"]
 
 [[test]]
