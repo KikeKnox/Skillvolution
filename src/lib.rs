@@ -1,6 +1,7 @@
 pub mod agent_session;
 pub mod agents;
 pub mod clients;
+pub mod config;
 pub mod doctor;
 pub mod git_exclude;
 pub mod hook;
