@@ -1,11 +1,11 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use skillvolution::setup;
+use skillvolution::{setup, system1};
 use std::path::PathBuf;
 
 use cli::{
     agents::run_agents,
-    args::{Command, ListKind, TelemetryCommand},
+    args::{Command, ListKind, System1Command, TelemetryCommand},
     common::{db_path, open, print_json, resolve_project, resolve_project_dir, validate_project},
     hook::{log_hook_error, run_hook},
     publish::{print_agent_file, print_skills, publish},
@@ -128,6 +128,13 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        Command::System1(command) => match command {
+            System1Command::Install { from } => system1::install::install(from.as_deref())?,
+            System1Command::Remove => system1::install::remove()?,
+            System1Command::Enable => system1::enable()?,
+            System1Command::Disable => system1::disable()?,
+            System1Command::Status => system1::status()?,
+        },
         Command::Setup(args) => setup::run(args.with_default_db(cli.db))?,
         Command::Serve { project, client } => {
             validate_project(&project)?;

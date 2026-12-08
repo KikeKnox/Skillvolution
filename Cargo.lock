@@ -2589,15 +2589,18 @@ dependencies = [
  "anyhow",
  "axoupdater",
  "clap",
+ "interprocess",
  "libc",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "similar",
  "skillvolution-system1",
  "tempfile",
  "tokio",
  "toml_edit",
+ "ureq",
 ]
 
 [[package]]

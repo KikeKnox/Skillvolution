@@ -59,6 +59,24 @@ pub(crate) enum TelemetryCommand {
 }
 
 #[derive(Subcommand)]
+pub(crate) enum System1Command {
+    /// Install the System 1 daemon and its model, and enable System 1.
+    Install {
+        /// Copy this daemon binary instead of downloading the release (development and CI).
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+    },
+    /// Delete the System 1 files and disable it. The vault is not touched.
+    Remove,
+    /// Turn System 1 on again after `disable`.
+    Enable,
+    /// Turn System 1 off and keep its files.
+    Disable,
+    /// Show whether System 1 is installed, enabled and running.
+    Status,
+}
+
+#[derive(Subcommand)]
 pub(crate) enum Command {
     /// Start the MCP server on stdio.
     Serve {
@@ -120,6 +138,9 @@ pub(crate) enum Command {
     /// configure, and is shared by every project. Use --project for one project's own
     /// files, --remove to undo, or --dry-run to preview the changes.
     Setup(setup::SetupArgs),
+    /// Manage System 1, the local model that ranks skills for a task.
+    #[command(subcommand)]
+    System1(System1Command),
     /// Permanently delete a skill, or one of its revisions, with its outcomes.
     Purge {
         /// Skill id.

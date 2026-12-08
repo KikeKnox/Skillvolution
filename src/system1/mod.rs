@@ -1,0 +1,243 @@
+//! The client of the System 1 daemon (`skillvolution-system1`) and the state it needs: whether
+//! it is installed and enabled, and a connection that starts the daemon when none is running.
+//! Every call that waits on the daemon has a timeout, so a stuck daemon never hangs the caller.
+
+pub mod install;
+
+use crate::config;
+use anyhow::{Context, Result, bail};
+use interprocess::local_socket::{GenericFilePath, Stream, prelude::*};
+use skillvolution_system1::{
+    VERSION,
+    paths::{socket_name, system1_dir},
+    protocol::{ItemRef, ItemText, Request, Response},
+};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+const BINARY: &str = if cfg!(windows) {
+    "skillvolution-system1.exe"
+} else {
+    "skillvolution-system1"
+};
+/// How often `connect_or_spawn` retries while a freshly started daemon binds its socket.
+const POLL: Duration = Duration::from_millis(25);
+
+/// Where `install` puts the daemon binary: `~/.skillvolution/system1/bin/`.
+pub fn binary_path() -> Result<PathBuf> {
+    Ok(system1_dir()?.join("bin").join(BINARY))
+}
+
+/// Whether the config enables System 1 and its binary is there. A config that cannot be
+/// read counts as disabled: callers fall back to the lexical ranking.
+pub fn is_enabled() -> bool {
+    let enabled = config::config_path()
+        .and_then(|path| config::load(&path))
+        .is_ok_and(|config| config.system1_enabled);
+    enabled && binary_path().is_ok_and(|path| path.exists())
+}
+
+/// `enable`: turns System 1 on again after `disable`.
+pub fn enable() -> Result<()> {
+    if !binary_path()?.exists() {
+        bail!("System 1 is not installed; run `skillvolution system1 install`");
+    }
+    config::set_system1_enabled(&config::config_path()?, true)
+}
+
+/// `disable`: turns System 1 off and keeps its files.
+pub fn disable() -> Result<()> {
+    config::set_system1_enabled(&config::config_path()?, false)
+}
+
+/// `status`: prints what is installed and running. Never starts the daemon.
+pub fn status() -> Result<()> {
+    let installed = binary_path()?.exists();
+    let enabled = config::load(&config::config_path()?)?.system1_enabled;
+    println!("installed: {}", yes_no(installed));
+    println!("enabled: {}", yes_no(enabled));
+    match Client::connect(Duration::from_secs(2)) {
+        Ok(mut client) => {
+            println!("daemon: running");
+            // The daemon is ready only once its model passed verification.
+            println!("model verified: {}", yes_no(client.ready()));
+        }
+        Err(_) => {
+            println!("daemon: not running");
+            println!("model verified: unknown (daemon not running)");
+        }
+    }
+    println!("version: {VERSION}");
+    Ok(())
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// A connection to the daemon. After an error the connection is in an unknown state: drop it
+/// and connect again.
+pub struct Client {
+    stream: BufReader<Stream>,
+    ready: bool,
+}
+
+impl Client {
+    /// Connects to a running daemon. Fails if none answers within `timeout` or if its version
+    /// differs from this binary's.
+    pub fn connect(timeout: Duration) -> Result<Client> {
+        Self::handshake(open_stream()?, Instant::now() + timeout)
+    }
+
+    /// Like `connect`, but starts the daemon first when nothing listens. `timeout` covers the
+    /// start too.
+    pub fn connect_or_spawn(timeout: Duration) -> Result<Client> {
+        let deadline = Instant::now() + timeout;
+        if let Ok(stream) = open_stream() {
+            return Self::handshake(stream, deadline);
+        }
+        spawn_daemon()?;
+        loop {
+            match open_stream() {
+                Ok(stream) => return Self::handshake(stream, deadline),
+                Err(err) if Instant::now() >= deadline => {
+                    return Err(err).context("the System 1 daemon did not start in time");
+                }
+                Err(_) => sleep(POLL),
+            }
+        }
+    }
+
+    fn handshake(stream: Stream, deadline: Instant) -> Result<Client> {
+        let mut client = Client {
+            stream: BufReader::new(stream),
+            ready: false,
+        };
+        let hello = Request::Hello {
+            version: VERSION.into(),
+        };
+        match client.ask(&hello, deadline)? {
+            Response::Welcome { version, ready } if version == VERSION => {
+                client.ready = ready;
+                Ok(client)
+            }
+            Response::Welcome { version, .. } => {
+                bail!("the System 1 daemon is v{version} but this is v{VERSION}")
+            }
+            other => bail!("unexpected answer to hello: {other:?}"),
+        }
+    }
+
+    /// Whether the daemon's model is loaded, as of the handshake.
+    pub fn ready(&mut self) -> bool {
+        self.ready
+    }
+
+    /// Scores `items` against `query`: `(id, score)` in the order of `items`. Each item comes
+    /// with its text, which is sent only if the daemon does not have it yet. `timeout` covers
+    /// the whole call.
+    pub fn score(
+        &mut self,
+        query: &str,
+        items: &[(ItemRef, String)],
+        timeout: Duration,
+    ) -> Result<Vec<(String, f32)>> {
+        let deadline = Instant::now() + timeout;
+        let refs = items.iter().map(|(item, _)| item.clone()).collect();
+        let request = Request::Score {
+            query: query.into(),
+            items: refs,
+        };
+        let mut response = self.ask(&request, deadline)?;
+        if let Response::NeedTexts { hashes } = response {
+            let texts = texts_for(&hashes, items)?;
+            response = self.ask(&Request::Texts { texts }, deadline)?;
+        }
+        match response {
+            Response::Scores { scores } => Ok(scores),
+            Response::Error { message } => bail!("the System 1 daemon failed: {message}"),
+            other => bail!("unexpected answer to score: {other:?}"),
+        }
+    }
+
+    /// One request, one response, both bounded by `deadline`.
+    fn ask(&mut self, request: &Request, deadline: Instant) -> Result<Response> {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .context("timed out talking to the System 1 daemon")?;
+        let stream = self.stream.get_mut();
+        stream.set_send_timeout(Some(left))?;
+        stream.set_recv_timeout(Some(left))?;
+        let mut line = serde_json::to_string(request)?;
+        line.push('\n');
+        stream
+            .write_all(line.as_bytes())
+            .context("send to the System 1 daemon")?;
+
+        line.clear();
+        let read = self
+            .stream
+            .read_line(&mut line)
+            .context("read from the System 1 daemon")?;
+        if read == 0 {
+            bail!("the System 1 daemon closed the connection");
+        }
+        serde_json::from_str(&line).context("parse the System 1 daemon's answer")
+    }
+}
+
+fn texts_for(hashes: &[String], items: &[(ItemRef, String)]) -> Result<Vec<ItemText>> {
+    let by_hash: HashMap<&str, &str> = items
+        .iter()
+        .map(|(item, text)| (item.hash.as_str(), text.as_str()))
+        .collect();
+    hashes
+        .iter()
+        .map(|hash| match by_hash.get(hash.as_str()) {
+            Some(text) => Ok(ItemText {
+                hash: hash.clone(),
+                text: (*text).into(),
+            }),
+            None => bail!("the System 1 daemon asked for an unknown text ({hash})"),
+        })
+        .collect()
+}
+
+fn open_stream() -> Result<Stream> {
+    let socket = socket_name()?;
+    let name = socket.as_os_str().to_fs_name::<GenericFilePath>()?;
+    Stream::connect(name).context("connect to the System 1 daemon")
+}
+
+/// Starts `skillvolution-system1 serve` in its own session, with no stdio, so it outlives
+/// this process and the terminal. If another start wins the race, `serve` exits by itself.
+fn spawn_daemon() -> Result<()> {
+    let mut command = Command::new(binary_path()?);
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    {
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            DETACHED_PROCESS | CREATE_NO_WINDOW,
+        );
+    }
+    command
+        .spawn()
+        .context("start the System 1 daemon; is it installed?")?;
+    Ok(())
+}

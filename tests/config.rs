@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use skillvolution::config::{Config, load, set_vault};
+use skillvolution::config::{Config, load, set_system1_enabled, set_vault};
 
 fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
@@ -11,7 +11,7 @@ fn write(path: &Path, text: &str) {
 fn a_missing_config_loads_as_empty() {
     let dir = tempfile::tempdir().unwrap();
     let config = load(&dir.path().join("config.toml")).unwrap();
-    assert_eq!(config, Config { vault: None });
+    assert_eq!(config, Config::default());
 }
 
 #[test]
@@ -88,4 +88,27 @@ fn set_vault_replaces_an_existing_value() {
     let text = fs::read_to_string(&path).unwrap();
     assert_eq!(text.matches("vault =").count(), 1);
     assert_eq!(load(&path).unwrap().vault, Some(second));
+}
+
+#[test]
+fn system1_is_disabled_unless_the_config_enables_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    assert!(!load(&path).unwrap().system1_enabled);
+    write(&path, "[system1]\nenabled = true\n");
+    assert!(load(&path).unwrap().system1_enabled);
+    write(&path, "[system1]\nenabled = \"yes\"\n");
+    assert!(load(&path).is_err());
+}
+
+#[test]
+fn set_system1_enabled_keeps_the_rest_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    write(&path, "# mine\nvault = \"v.db\"\n");
+    set_system1_enabled(&path, true).unwrap();
+    set_system1_enabled(&path, false).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# mine\nvault = \"v.db\"\n"), "{text}");
+    assert!(text.contains("[system1]\nenabled = false"), "{text}");
 }

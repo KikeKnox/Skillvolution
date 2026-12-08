@@ -1,0 +1,69 @@
+//! The client against the real daemon binary (fake scorer) and against a daemon that never
+//! answers. Each test has its own HOME; they take turns because the client reads the
+//! process environment.
+
+mod system1_common;
+
+use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
+use skillvolution::system1::Client;
+use skillvolution_system1::{paths::socket_name, protocol::ItemRef};
+use std::time::{Duration, Instant};
+use system1_common::{Home, enter, lock_env};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn item(id: &str, text: &str) -> (ItemRef, String) {
+    let reference = ItemRef {
+        id: id.into(),
+        version: 1,
+        hash: format!("hash-{id}"),
+    };
+    (reference, text.into())
+}
+
+#[test]
+fn the_client_spawns_the_daemon_once_and_scores() {
+    let _turn = lock_env();
+    let home = Home::new();
+    home.install();
+    enter(&home);
+
+    let mut first = Client::connect_or_spawn(TIMEOUT).unwrap();
+    assert!(first.ready());
+    let items = [item("a", "rust async runtime"), item("b", "cooking pasta")];
+    let scores = first.score("rust runtime", &items, TIMEOUT).unwrap();
+    assert_eq!(scores, vec![("a".to_string(), 1.0), ("b".to_string(), 0.0)]);
+    // The texts are cached by hash now, so the second score needs no round trip for them.
+    assert_eq!(first.score("pasta", &items, TIMEOUT).unwrap()[1].1, 1.0);
+
+    // With the binary gone nothing can be spawned, so this only works by reusing the daemon.
+    std::fs::remove_dir_all(home.system1_dir().join("bin")).unwrap();
+    let mut second = Client::connect_or_spawn(TIMEOUT).unwrap();
+    assert_eq!(second.score("pasta", &items, TIMEOUT).unwrap()[1].1, 1.0);
+}
+
+#[test]
+fn the_client_times_out_instead_of_hanging_when_the_daemon_is_stuck() {
+    let _turn = lock_env();
+    let home = Home::new();
+    enter(&home);
+    std::fs::create_dir_all(home.system1_dir()).unwrap();
+    let socket = socket_name().unwrap();
+    let name = socket.as_os_str().to_fs_name::<GenericFilePath>().unwrap();
+    let listener = ListenerOptions::new().name(name).create_sync().unwrap();
+    // Accepts and then says nothing.
+    let _stuck = std::thread::spawn(move || {
+        let held: Vec<_> = listener.incoming().take(1).collect();
+        std::thread::sleep(Duration::from_secs(5));
+        drop(held);
+    });
+
+    let started = Instant::now();
+    let result = Client::connect_or_spawn(Duration::from_millis(300));
+    assert!(result.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}

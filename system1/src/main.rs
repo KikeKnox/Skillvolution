@@ -36,6 +36,10 @@ enum Command {
 fn main() -> Result<()> {
     match Args::parse().command {
         Command::Serve => serve(),
+        Command::Fetch { .. } if fake() => {
+            println!("fake mode: no model to fetch");
+            Ok(())
+        }
         Command::Fetch { from } => {
             let dir = fetch::fetch(&MODEL, &system1_dir()?.join("models"), from.as_deref())?;
             println!("model verified in {}", dir.display());
@@ -44,12 +48,17 @@ fn main() -> Result<()> {
     }
 }
 
+/// Tests run the binary without a model.
+fn fake() -> bool {
+    std::env::var("SKILLVOLUTION_SYSTEM1_FAKE").as_deref() == Ok("1")
+}
+
 fn serve() -> Result<()> {
     let grace = match std::env::var("SKILLVOLUTION_SYSTEM1_GRACE_MS") {
         Ok(ms) => Duration::from_millis(ms.parse()?),
         Err(_) => GRACE,
     };
-    if std::env::var("SKILLVOLUTION_SYSTEM1_FAKE").as_deref() == Ok("1") {
+    if fake() {
         return daemon::serve(Box::new(FakeScorer::default()), grace);
     }
     let home = system1_dir()?;
