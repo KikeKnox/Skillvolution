@@ -2,7 +2,7 @@ use super::*;
 
 /// The `enum` of `property` in the input schema of `tool`.
 fn schema_enum(tool: &str, property: &str) -> Vec<String> {
-    let tools = tools();
+    let tools = tools(false);
     let tool = tools
         .as_array()
         .unwrap()

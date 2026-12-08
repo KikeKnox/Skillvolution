@@ -120,6 +120,19 @@ impl Vault {
         self.search_kind(query, project, "skill", limit, offset)
     }
 
+    /// Every current, non-deprecated entry of `kind` visible from `project`, in catalog order.
+    pub fn all_visible(&self, project: Option<&str>, kind: &str) -> Result<Vec<SkillMetadata>> {
+        let mut all = Vec::new();
+        loop {
+            let found = self.search_kind("", project, kind, 100, all.len() as i64)?;
+            let has_more = found.has_more;
+            all.extend(found.skills);
+            if !has_more {
+                return Ok(all);
+            }
+        }
+    }
+
     /// Searches the entries of `kind` (`skill` or `agent`). Agents are not in the FTS index,
     /// so a non-empty query for `agent` returns nothing; only the empty-query listing
     /// (which reads `current_skills`) works for them, and no caller needs more.

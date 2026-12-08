@@ -1,0 +1,358 @@
+//! `search_skills` and `search_agents` with System 1 enabled (fake scorer: the share of the
+//! query's words an item's text contains), and the lexical search when it is not.
+
+#[path = "support/mod.rs"]
+mod support;
+mod system1_common;
+
+use serde_json::{Value, json};
+use skillvolution::{
+    system1::shutdown_daemon,
+    vault::{AgentMeta, Vault},
+};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout, Stdio},
+    time::{Duration, Instant},
+};
+use support::{BODY, Draft};
+use system1_common::{Home, enter, lock_env};
+
+/// A private HOME with a vault and, optionally, System 1 installed.
+struct Setup {
+    home: Home,
+    db: PathBuf,
+}
+
+impl Setup {
+    fn new(system1: bool) -> Setup {
+        let home = Home::new();
+        if system1 {
+            home.install();
+        }
+        let db = home.path().join("vault.db");
+        Setup { home, db }
+    }
+
+    fn skill(&self, id: &str, text: &str) {
+        let mut vault = Vault::open(&self.db).unwrap();
+        let draft = Draft::new(id).description(text).content(text);
+        vault.propose(&draft.proposal()).unwrap();
+    }
+
+    fn agent(&self, id: &str, text: &str) {
+        let mut vault = Vault::open(&self.db).unwrap();
+        let meta = AgentMeta {
+            role: "subagent".into(),
+            tier: "mid".into(),
+            effort: None,
+            tools: Some(vec!["read".into()]),
+            skills: vec![],
+        };
+        let draft = Draft::new(id).description(text).raw_content(BODY);
+        vault.propose_agent(&draft.proposal(), &meta).unwrap();
+    }
+
+    fn serve(&self) -> Mcp {
+        let mut command = self.home.skillvolution();
+        command
+            .args([
+                "--db",
+                self.db.to_str().unwrap(),
+                "serve",
+                "--project",
+                "proj",
+            ])
+            .current_dir(self.home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut mcp = Mcp {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        mcp.request("initialize", json!({"protocolVersion": "2025-06-18"}));
+        mcp
+    }
+}
+
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+}
+
+impl Mcp {
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.stdin, "{request}").unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "the MCP server exited");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// The JSON a tool call returned; panics if the call failed.
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        let response = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &response["result"];
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(result["isError"], false, "{text}");
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn tool(&mut self, name: &str) -> Value {
+        let response = self.request("tools/list", json!({}));
+        let tools = response["result"]["tools"].as_array().unwrap().clone();
+        tools.into_iter().find(|t| t["name"] == name).unwrap()
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn ids(page: &Value, key: &str) -> Vec<String> {
+    page[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A setup whose skills score 1.0, 0.75 and 0.25 for the query `RUST_QUERY`.
+fn setup_with_three_skills() -> Setup {
+    let setup = Setup::new(true);
+    setup.skill("full-match", "rust async runtime tokio");
+    setup.skill("three-words", "rust async runtime");
+    setup.skill("one-word", "rust");
+    setup
+}
+
+const RUST_QUERY: &str = "rust async runtime tokio";
+
+#[test]
+fn with_system1_the_tool_asks_for_a_description_and_allows_2000_chars() {
+    let setup = Setup::new(true);
+    let mut mcp = setup.serve();
+    for name in ["search_skills", "search_agents"] {
+        let tool = mcp.tool(name);
+        assert!(
+            tool["description"].as_str().unwrap().contains(
+                "Describe what you are about to do in your next steps, with which technologies and which tools, in any language"
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            tool["inputSchema"]["properties"]["query"]["maxLength"],
+            2000
+        );
+    }
+}
+
+#[test]
+fn without_system1_the_tool_keeps_english_keywords_and_512_bytes() {
+    let setup = Setup::new(false);
+    let mut mcp = setup.serve();
+    for name in ["search_skills", "search_agents"] {
+        let tool = mcp.tool(name);
+        let query = &tool["inputSchema"]["properties"]["query"];
+        assert!(
+            query["description"]
+                .as_str()
+                .unwrap()
+                .contains("English keywords")
+        );
+        assert_eq!(tool["inputSchema"]["properties"]["query"]["maxLength"], 512);
+    }
+}
+
+#[test]
+fn without_system1_search_is_todays_lexical_search_with_an_engine() {
+    let setup = Setup::new(false);
+    setup.skill("one-word", "rust");
+    setup.skill("other", "cooking pasta");
+    let mut mcp = setup.serve();
+
+    let page = mcp.call("search_skills", json!({"query": "rust"}));
+    assert_eq!(ids(&page, "skills"), ["one-word"]);
+    assert_eq!(page["engine"], "lexical");
+    assert!(page["skills"][0].get("score").is_none());
+
+    // No relevance gate: a single-word query that `relevant_skills` would refuse still matches.
+    let listing = mcp.call("search_skills", json!({"query": ""}));
+    assert_eq!(listing["total"], 2);
+    assert_eq!(listing["engine"], "lexical");
+}
+
+#[test]
+fn search_returns_only_items_at_or_above_0_700_sorted_with_score_and_engine() {
+    let setup = setup_with_three_skills();
+    let mut mcp = setup.serve();
+
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(ids(&page, "skills"), ["full-match", "three-words"]);
+    assert_eq!(page["skills"][0]["score"], 1.0);
+    assert_eq!(page["skills"][1]["score"], 0.75);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["has_more"], false);
+    assert_eq!(page["engine"], "system1");
+
+    let second = mcp.call(
+        "search_skills",
+        json!({"query": RUST_QUERY, "limit": 1, "offset": 1}),
+    );
+    assert_eq!(ids(&second, "skills"), ["three-words"]);
+    let first = mcp.call("search_skills", json!({"query": RUST_QUERY, "limit": 1}));
+    assert_eq!(first["has_more"], true);
+    assert_eq!(first["total"], 2);
+}
+
+#[test]
+fn an_empty_query_lists_the_catalog() {
+    let setup = setup_with_three_skills();
+    let mut mcp = setup.serve();
+
+    let page = mcp.call("search_skills", json!({"query": ""}));
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["engine"], "lexical");
+    assert!(page["skills"][0].get("score").is_none());
+}
+
+#[test]
+fn the_search_event_omits_the_query_when_system1_answered() {
+    let setup = setup_with_three_skills();
+    let mut mcp = setup.serve();
+    mcp.call("search_skills", json!({"query": RUST_QUERY}));
+
+    let search = support::events(&setup.db, Some("search"));
+    assert_eq!(search.len(), 1);
+    assert_eq!(
+        search[0].data,
+        json!({"engine": "system1", "total": 2, "ids": ["full-match", "three-words"]})
+    );
+}
+
+#[test]
+fn a_dead_daemon_falls_back_to_lexical_within_two_seconds() {
+    let _turn = lock_env();
+    let setup = setup_with_three_skills();
+    enter(&setup.home);
+    let mut mcp = setup.serve();
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
+        "system1"
+    );
+
+    assert!(shutdown_daemon(Duration::from_secs(5)).unwrap());
+    let started = Instant::now();
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert_eq!(page["engine"], "lexical");
+    assert!(
+        page["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("score").is_none())
+    );
+
+    // The next search reconnects, starting the daemon again.
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+}
+
+#[test]
+fn disabling_mid_session_falls_back_to_lexical() {
+    let setup = setup_with_three_skills();
+    let mut mcp = setup.serve();
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
+        "system1"
+    );
+
+    let status = setup
+        .home
+        .skillvolution()
+        .args(["system1", "disable"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "lexical");
+
+    let status = setup
+        .home
+        .skillvolution()
+        .args(["system1", "enable"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
+        "system1"
+    );
+}
+
+#[test]
+fn builtin_agents_are_listed_without_score() {
+    let setup = Setup::new(true);
+    setup.agent("reviewer", "rust async runtime tokio review");
+    let mut mcp = setup.serve();
+
+    let page = mcp.call("search_agents", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+    assert_eq!(
+        ids(&page, "agents"),
+        ["reviewer", "sv-high", "sv-mid", "sv-low"]
+    );
+    assert_eq!(page["agents"][0]["score"], 1.0);
+    for builtin in &page["agents"].as_array().unwrap()[1..] {
+        assert!(builtin.get("score").is_none(), "{builtin}");
+    }
+}
+
+#[test]
+fn a_long_query_on_the_lexical_path_is_cut_at_a_char_boundary() {
+    // System 1 is enabled but the daemon is not there to answer: a 600-byte query of
+    // two-byte characters must not trip the 512-byte limit nor split a character.
+    let setup = setup_with_three_skills();
+    let mut mcp = setup.serve();
+    setup
+        .home
+        .skillvolution()
+        .args(["system1", "disable"])
+        .status()
+        .unwrap();
+
+    let query = format!("rust async runtime {}", "é".repeat(300));
+    let page = mcp.call("search_skills", json!({"query": query}));
+    assert_eq!(page["engine"], "lexical");
+    // The relevance gate applies: one keyword is too little to suggest a skill.
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": "rust"}))["total"],
+        0
+    );
+    let agents = mcp.call("search_agents", json!({"query": query}));
+    assert_eq!(agents["engine"], "lexical");
+
+    let too_long = "a".repeat(2001);
+    let response = mcp.request(
+        "tools/call",
+        json!({"name": "search_skills", "arguments": {"query": too_long}}),
+    );
+    assert_eq!(response["result"]["isError"], true);
+}

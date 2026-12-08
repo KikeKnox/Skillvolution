@@ -7,7 +7,6 @@ use crate::clients::ClientKind;
 use crate::mcp_agents;
 use crate::vault::{
     AgentMeta, DEFAULT_SINCE, Event, MAX_REASON_CHARS, Proposal, error_class, scrub_text,
-    search_query_for_event,
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -37,12 +36,12 @@ impl Server {
     /// Records a usage event for this server. The one place that decides which client
     /// the events belong to: the one `--client` named (with its stored version), or none
     /// for a server started without it.
-    fn log(&self, event: Event<'_>) {
+    pub(super) fn log(&self, event: Event<'_>) {
         self.vault
             .log_event(event.client(self.client).project(self.project.as_deref()));
     }
 
-    fn agent_scope(&self) -> mcp_agents::Scope<'_> {
+    pub(super) fn agent_scope(&self) -> mcp_agents::Scope<'_> {
         mcp_agents::Scope {
             project: self.project.as_deref(),
             project_dir: &self.project_dir,
@@ -54,7 +53,7 @@ impl Server {
         match method {
             "initialize" => Ok(initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => Ok(json!({"tools": tools(self.system1_at_start)})),
             "tools/call" => match self.call_logged(params) {
                 Ok(value) => Ok(json!({
                     "content": [{"type": "text", "text": value.to_string()}],
@@ -104,15 +103,7 @@ impl Server {
         match name {
             "search_skills" => {
                 let args: SearchArgs = serde_json::from_value(arguments).map_err(parse_error)?;
-                let page = self
-                    .vault
-                    .search(&args.query, project, args.limit, args.offset)?;
-                self.log(Event::new("search").data(json!({
-                    "query": search_query_for_event(&args.query),
-                    "total": page.total,
-                    "ids": page.skills.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>(),
-                })));
-                Ok(serde_json::to_value(page)?)
+                Ok(self.search_skills(&args)?)
             }
             "get_skill" => {
                 let args: GetArgs = serde_json::from_value(arguments).map_err(parse_error)?;
@@ -163,13 +154,7 @@ impl Server {
             }
             "search_agents" => {
                 let args: SearchArgs = serde_json::from_value(arguments).map_err(parse_error)?;
-                Ok(mcp_agents::search(
-                    &self.vault,
-                    &self.agent_scope(),
-                    &args.query,
-                    args.limit,
-                    args.offset,
-                )?)
+                Ok(self.search_agents(&args)?)
             }
             "install_agent" => {
                 let args: InstallArgs = serde_json::from_value(arguments).map_err(parse_error)?;

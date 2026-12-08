@@ -1,4 +1,5 @@
 mod dispatch;
+mod system1_search;
 mod tools;
 
 #[cfg(test)]
@@ -13,6 +14,7 @@ use std::{
 };
 
 use crate::clients::ClientKind;
+use crate::system1;
 use crate::vault::{AgentMeta, Vault};
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -161,14 +163,27 @@ struct Server {
     project: Option<String>,
     project_dir: PathBuf,
     client: Option<ClientKind>,
+    /// Whether System 1 was enabled when this server started: the search tools then ask
+    /// for long descriptions, whatever happens to System 1 later.
+    system1_at_start: bool,
+    /// The connection to the System 1 daemon, kept until this process exits; `None` when
+    /// it was never opened or broke, in which case the next search tries again.
+    system1: Option<system1::Client>,
 }
 
 pub fn serve(vault: Vault, context: ServerContext) -> Result<()> {
+    let system1_at_start = system1::is_enabled();
     let mut server = Server {
         vault,
         project: context.project,
         project_dir: context.project_dir,
         client: context.client,
+        system1_at_start,
+        system1: if system1_at_start {
+            system1_search::connect()
+        } else {
+            None
+        },
     };
     let mut output = std::io::stdout().lock();
     let mut input = std::io::stdin().lock();

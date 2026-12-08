@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn opencode_grants_exactly_the_servers_tools() {
-        let mut served: Vec<String> = crate::mcp::tools()
+        let mut served: Vec<String> = crate::mcp::tools(false)
             .as_array()
             .unwrap()
             .iter()

@@ -41,7 +41,7 @@ fn target_of(kind: ClientKind) -> Result<Target> {
 /// The server's client when it is known to have no subagents. The agent tools answer such
 /// a client successfully with a note (`evolution` sends every client to `search_agents`),
 /// so the call is not recorded as an `mcp_error`.
-fn without_subagents(scope: &Scope) -> Option<ClientKind> {
+pub fn without_subagents(scope: &Scope) -> Option<ClientKind> {
     scope
         .client
         .filter(|kind| Target::from_kind(*kind).is_none())
@@ -51,35 +51,19 @@ fn without_subagents(scope: &Scope) -> Option<ClientKind> {
 /// id, description or tier match a word of `query` (all of them for an empty query),
 /// best match first, with where each is installed and whether that copy is outdated.
 pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64) -> Result<Value> {
-    ensure!((1..=100).contains(&limit), "limit must be 1..100");
-    ensure!(offset >= 0, "offset must be nonnegative");
+    check_page(limit, offset)?;
     ensure!(
         query.len() <= 512 && !query.contains('\0'),
         "query must be at most 512 UTF-8 bytes without NUL"
     );
-    let (limit, offset) = (limit as usize, offset as usize);
     if let Some(kind) = without_subagents(scope) {
-        return Ok(json!({
-            "has_more": false,
-            "agents": [],
-            "total": 0,
-            "note": no_subagents(kind),
-        }));
+        return Ok(no_subagents_answer(kind, "lexical"));
     }
-    let targets: Vec<Target> = match scope.client {
-        Some(kind) => vec![target_of(kind)?],
-        None => Target::all().collect(),
-    };
-    let mut ids = Vec::new();
-    let mut page = 0;
-    loop {
-        let found = vault.search_kind("", scope.project, "agent", 100, page)?;
-        ids.extend(found.skills.into_iter().map(|s| s.id));
-        if !found.has_more {
-            break;
-        }
-        page += 100;
-    }
+    let mut ids: Vec<String> = vault
+        .all_visible(scope.project, "agent")?
+        .into_iter()
+        .map(|agent| agent.id)
+        .collect();
     ids.extend(agents::BUILTINS.iter().map(|(id, _)| (*id).to_owned()));
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
@@ -99,28 +83,90 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
     }
     // Stable: equal scores keep vault order, then the built-ins.
     hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let hits = hits.into_iter().map(|(_, agent)| (None, agent)).collect();
+    page(vault, scope, hits, limit, offset, "lexical")
+}
+
+/// The vault agents System 1 scored (`scores`: id and score, already filtered and best
+/// first), then the built-in tier agents, which are never scored and always listed.
+pub fn search_scored(
+    vault: &Vault,
+    scope: &Scope,
+    scores: &[(String, f64)],
+    limit: i64,
+    offset: i64,
+) -> Result<Value> {
+    check_page(limit, offset)?;
+    let scored = scores.iter().filter_map(|(id, score)| {
+        let agent = agents::resolve(vault, id, scope.project).ok()?;
+        Some((Some(*score), agent))
+    });
+    let builtins = agents::BUILTINS
+        .iter()
+        .filter_map(|(id, _)| agents::resolve(vault, id, scope.project).ok())
+        .map(|agent| (None, agent));
+    let hits = scored.chain(builtins).collect();
+    page(vault, scope, hits, limit, offset, "system1")
+}
+
+fn check_page(limit: i64, offset: i64) -> Result<()> {
+    ensure!((1..=100).contains(&limit), "limit must be 1..100");
+    ensure!(offset >= 0, "offset must be nonnegative");
+    Ok(())
+}
+
+fn no_subagents_answer(kind: ClientKind, engine: &str) -> Value {
+    json!({
+        "has_more": false,
+        "agents": [],
+        "total": 0,
+        "note": no_subagents(kind),
+        "engine": engine,
+    })
+}
+
+/// One page of `hits` (each with its System 1 score, if it has one) with where each agent
+/// is installed.
+fn page(
+    vault: &Vault,
+    scope: &Scope,
+    hits: Vec<(Option<f64>, agents::Agent)>,
+    limit: i64,
+    offset: i64,
+    engine: &str,
+) -> Result<Value> {
+    let (limit, offset) = (limit as usize, offset as usize);
+    let targets: Vec<Target> = match scope.client {
+        Some(kind) => vec![target_of(kind)?],
+        None => Target::all().collect(),
+    };
     let total = hits.len();
     let models = vault.client_models()?;
     let agents: Vec<Value> = hits
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(_, agent)| {
+        .map(|(score, agent)| {
             let (installed, outdated) = install_state(&models, &targets, scope.project_dir, &agent);
-            json!({
+            let mut entry = json!({
                 "id": agent.id,
                 "version": agent.version,
                 "tier": agent.meta.tier,
                 "description": agent.description,
                 "installed": installed,
                 "outdated": outdated,
-            })
+            });
+            if let Some(score) = score {
+                entry["score"] = json!(score);
+            }
+            entry
         })
         .collect();
     Ok(json!({
         "has_more": offset + agents.len() < total,
         "agents": agents,
         "total": total,
+        "engine": engine,
     }))
 }
 
