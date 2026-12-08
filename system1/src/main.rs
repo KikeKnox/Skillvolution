@@ -1,0 +1,94 @@
+//! `skillvolution-system1`: the local daemon that scores vault items for a task description.
+
+use anyhow::{Result, bail};
+use clap::{Parser, Subcommand};
+use skillvolution_system1::{
+    daemon::{self, ItemScorer},
+    protocol::{ItemRef, ItemText},
+};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+
+/// How long the daemon outlives its last connection, so a restarting client finds it alive.
+const GRACE: Duration = Duration::from_secs(60);
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Serve scores on the local socket until no client has been connected for a while.
+    Serve,
+    /// Download and verify the model.
+    Fetch,
+}
+
+fn main() -> Result<()> {
+    match Args::parse().command {
+        Command::Serve => serve(),
+        Command::Fetch => bail!("fetch is not implemented yet"),
+    }
+}
+
+fn serve() -> Result<()> {
+    let grace = match std::env::var("SKILLVOLUTION_SYSTEM1_GRACE_MS") {
+        Ok(ms) => Duration::from_millis(ms.parse()?),
+        Err(_) => GRACE,
+    };
+    if std::env::var("SKILLVOLUTION_SYSTEM1_FAKE").as_deref() == Ok("1") {
+        return daemon::serve(Box::new(FakeScorer::default()), grace);
+    }
+    bail!("only the fake scorer exists yet; set SKILLVOLUTION_SYSTEM1_FAKE=1")
+}
+
+/// A deterministic scorer for tests: the fraction of the query's words found in the item's text.
+#[derive(Default)]
+struct FakeScorer {
+    texts: Mutex<HashMap<String, String>>,
+}
+
+impl ItemScorer for FakeScorer {
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn missing(&self, items: &[ItemRef]) -> Vec<String> {
+        let texts = self.texts.lock().unwrap();
+        items
+            .iter()
+            .filter(|item| !texts.contains_key(&item.hash))
+            .map(|item| item.hash.clone())
+            .collect()
+    }
+
+    fn add_texts(&self, texts: Vec<ItemText>) {
+        let mut known = self.texts.lock().unwrap();
+        known.extend(texts.into_iter().map(|text| (text.hash, text.text)));
+    }
+
+    fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+        let texts = self.texts.lock().unwrap();
+        let query = words(query);
+        items
+            .iter()
+            .map(|item| {
+                let Some(text) = texts.get(&item.hash) else {
+                    bail!("no text for {}", item.id);
+                };
+                let text = words(text);
+                let found = query.iter().filter(|word| text.contains(word)).count();
+                Ok((item.id.clone(), found as f32 / query.len().max(1) as f32))
+            })
+            .collect()
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
