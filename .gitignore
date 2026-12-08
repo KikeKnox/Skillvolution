@@ -9,3 +9,4 @@
 
 # Vault-derived evaluation data: private, never committed.
 /eval-data/
+__pycache__/
