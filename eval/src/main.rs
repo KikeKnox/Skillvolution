@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use skillvolution_eval::{items, split};
+use skillvolution_eval::{baseline, items, split};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -20,6 +20,13 @@ enum Cli {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Measures the lexical baselines on the test or calibration set.
+    Baseline {
+        #[arg(long, value_parser = ["test", "calibration"])]
+        set: String,
+        #[arg(long, default_value = "eval-data")]
+        data_dir: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -36,6 +43,10 @@ fn main() -> Result<()> {
                 result.clusters.len(),
                 out.display()
             );
+        }
+        Cli::Baseline { set, data_dir } => {
+            let result = baseline::run(&data_dir, &set)?;
+            print!("{}", result.to_markdown());
         }
     }
     Ok(())
