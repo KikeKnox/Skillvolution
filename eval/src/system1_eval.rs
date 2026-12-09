@@ -3,9 +3,11 @@
 
 use crate::{
     baseline::{self, Predictions},
+    cv::CvData,
     data::{Gold, Query, load_gold, load_queries, load_unseen},
     items::{Item, load_items},
     metrics::{Prediction, exact_vector, paired_bootstrap, report},
+    variants::{self, TextVariant},
 };
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -14,10 +16,10 @@ use skillvolution_system1::{
     calibration::{self, Calibration},
     daemon::ItemScorer,
     engine::ModelScorer,
-    features::{Feature, Head},
+    features::{Feature, Head, ItemSignals, feature_rows},
     fetch::MODEL,
     model::{Scorer, gte_reranker::GteReranker},
-    protocol::{ItemRef, ItemText, THRESHOLD, item_text, shown_score},
+    protocol::{ItemRef, ItemText, THRESHOLD, shown_score},
 };
 use std::{collections::BTreeSet, fs, path::Path, thread::sleep, time::Duration};
 
@@ -137,8 +139,73 @@ impl Similarity for GraniteGte {
     }
 }
 
-/// Fits `p = sigmoid(a·x + b)` on the non-disputed queries of `data_dir`'s calibration set.
-pub fn fit(data_dir: &Path, sim: &dyn Similarity) -> Result<Calibration> {
+/// Fits the heads on the non-disputed queries of `data_dir`'s calibration set, over the
+/// texts of `variant`: the skills head over `features`, the agents head over `[Cos]`.
+/// `chunk_similarities` gives the cosine of each query chunk for each text, as for
+/// `variants::signals`.
+pub fn fit(
+    data_dir: &Path,
+    variant: TextVariant,
+    features: &[Feature],
+    chunk_similarities: impl Fn(&str, &[String]) -> Result<Vec<Vec<f32>>>,
+) -> Result<Calibration> {
+    let ctx = CvData::load(data_dir)?;
+    let signals = variants::signals(variant, &ctx.items, &ctx.queries, chunk_similarities)?;
+    let pools: Vec<(&[String], &[ItemSignals])> = ctx
+        .queries
+        .iter()
+        .zip(&signals)
+        .filter_map(|(query, pool)| {
+            let gold = ctx.gold.get(&query.qid)?.gold.as_deref()?;
+            Some((gold, pool.as_slice()))
+        })
+        .collect();
+    fit_calibration(&ctx.items, &pools, features)
+}
+
+/// The calibration fitted on `pools`: for each query, its gold ids and the signals of every
+/// item, in the order of `items`.
+pub fn fit_calibration(
+    items: &[Item],
+    pools: &[(&[String], &[ItemSignals])],
+    skill_features: &[Feature],
+) -> Result<Calibration> {
+    Ok(Calibration {
+        version: calibration::VERSION,
+        fitted: true,
+        skills: fit_head(items, pools, skill_features)?,
+        agents: fit_head(items, pools, &[Feature::Cos])?,
+    })
+}
+
+fn fit_head(
+    items: &[Item],
+    pools: &[(&[String], &[ItemSignals])],
+    features: &[Feature],
+) -> Result<Head> {
+    if features.is_empty() {
+        bail!("a head needs at least one feature");
+    }
+    let mut samples = Vec::new();
+    for (gold, signals) in pools {
+        let rows = feature_rows(signals, features);
+        samples.extend(
+            rows.into_iter()
+                .zip(items)
+                .map(|(row, item)| (row, gold.contains(&item.id))),
+        );
+    }
+    let (weights, bias) = fit_logistic(&samples)?;
+    Ok(Head {
+        features: features.to_vec(),
+        weights,
+        bias,
+    })
+}
+
+/// Fits `p = sigmoid(a·x + b)` on the raw scores of `sim` (config B's reranker logits, which
+/// the cosine pipeline of `fit` cannot give), on the non-disputed calibration queries.
+pub fn fit_similarity(data_dir: &Path, sim: &dyn Similarity) -> Result<Calibration> {
     let data = Data::load(data_dir)?;
     let queries = load_queries(&data_dir.join("calibration.v1.jsonl"))?;
     let raw = data.raw_scores(sim, &queries)?;
@@ -286,6 +353,7 @@ pub fn evaluate(
     sim: &dyn Similarity,
     calibration: &Calibration,
 ) -> Result<String> {
+    require_cos_only(&calibration.skills)?;
     let data = Data::load(data_dir)?;
     let unseen = load_unseen(&data_dir.join("split.json"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
@@ -335,6 +403,18 @@ pub fn evaluate(
     ))
 }
 
+/// `evaluate` and `sweep` score one item at a time from its raw score, which only a cos-only
+/// head allows; scoring with the production path is still to come.
+fn require_cos_only(head: &Head) -> Result<()> {
+    if head.features != [Feature::Cos] {
+        bail!(
+            "evaluate and sweep only support a cos-only skills head, not {:?}",
+            head.features
+        );
+    }
+    Ok(())
+}
+
 /// A head as the reports print it: each feature with its weight, then the bias.
 pub fn describe(head: &Head) -> String {
     let terms: Vec<String> = head
@@ -355,6 +435,7 @@ pub fn sweep(
     calibration: &Calibration,
     thresholds: &[f64],
 ) -> Result<String> {
+    require_cos_only(&calibration.skills)?;
     let data = Data::load(data_dir)?;
     let unseen = load_unseen(&data_dir.join("split.json"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
@@ -396,7 +477,7 @@ impl Data {
             .collect();
         let texts = items
             .iter()
-            .map(|item| item_text(&item.description, &item.tags, &item.content))
+            .flat_map(|item| variants::texts(TextVariant::T0, item))
             .collect();
         let gold = load_gold(&data_dir.join("gold.v1.json"))?;
         Ok(Self { items, texts, gold })

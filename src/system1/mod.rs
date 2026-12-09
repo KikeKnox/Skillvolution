@@ -11,7 +11,7 @@ use interprocess::local_socket::{GenericFilePath, Stream, prelude::*};
 use skillvolution_system1::{
     VERSION,
     paths::{socket_name, system1_dir},
-    protocol::{ItemRef, ItemText, Request, Response},
+    protocol::{ItemRef, ItemText, Kind, Request, Response},
 };
 use std::{
     collections::HashMap,
@@ -176,7 +176,8 @@ impl Client {
         Ok(true)
     }
 
-    /// Scores `items` against `query`: `(id, score)` in the order of `items`. Each item comes
+    /// Scores `items` against `query` with the head of `kind`: `(id, score)` in the order of
+    /// `items`. Each item comes
     /// with its text, which is sent only if the daemon does not have it yet. `timeout` covers
     /// the whole call. `None` when the daemon answered but cannot score now (its model is not
     /// loaded, or other texts are still being embedded): the connection stays usable.
@@ -184,6 +185,7 @@ impl Client {
         &mut self,
         query: &str,
         items: &[(ItemRef, String)],
+        kind: Kind,
         timeout: Duration,
     ) -> Result<Option<Vec<(String, f32)>>> {
         let deadline = Instant::now() + timeout;
@@ -191,6 +193,7 @@ impl Client {
         let request = Request::Score {
             query: query.into(),
             items: refs,
+            kind,
         };
         let mut response = self.ask(&request, deadline)?;
         if let Response::NeedTexts { hashes } = response {

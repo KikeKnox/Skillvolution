@@ -1,11 +1,16 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use skillvolution_eval::system1_eval::{
-    Granite, Similarity, evaluate, fit, fit_logistic, write_calibration,
+use skillvolution_eval::{
+    items::Item,
+    system1_eval::{
+        Granite, Similarity, evaluate, fit, fit_calibration, fit_logistic, fit_similarity,
+        write_calibration,
+    },
+    variants::TextVariant,
 };
 use skillvolution_system1::{
     calibration::Calibration,
-    features::{Feature, Head},
+    features::{Feature, Head, ItemSignals},
     fetch::MODEL,
     paths::system1_dir,
 };
@@ -190,7 +195,7 @@ fn the_logistic_fit_refuses_non_finite_features() {
 #[test]
 fn fit_writes_parameters_the_embedded_format_reads() {
     let dir = data_dir();
-    let calibration = fit(dir.path(), &WordOverlap).unwrap();
+    let calibration = fit_similarity(dir.path(), &WordOverlap).unwrap();
     assert!(calibration.skills.weights[0] > 0.0, "{calibration:?}");
 
     let out = dir.path().join("calibration.json");
@@ -206,6 +211,67 @@ fn fit_writes_parameters_the_embedded_format_reads() {
         );
         assert_eq!(saved[kind]["bias"], calibration.skills.bias);
     }
+}
+
+fn skill(id: &str) -> Item {
+    Item {
+        id: id.into(),
+        version: 1,
+        kind: "skill".into(),
+        builtin: false,
+        description: String::new(),
+        tags: Vec::new(),
+        content: String::new(),
+        content_sha256: String::new(),
+    }
+}
+
+#[test]
+fn the_agent_head_is_cos_only_whatever_the_skill_head() {
+    let items = [skill("a"), skill("b"), skill("c")];
+    let cos = |values: [f32; 3]| {
+        values.map(|v| ItemSignals {
+            chunk_cos: vec![v],
+            bm25: 0.0,
+        })
+    };
+    // Two queries whose gold is the best item, one negative: the fit has both classes.
+    let signals = [
+        cos([0.9, 0.4, 0.3]),
+        cos([0.2, 0.8, 0.1]),
+        cos([0.3, 0.2, 0.25]),
+    ];
+    let gold: [&[String]; 3] = [&["a".to_owned()], &["b".to_owned()], &[]];
+    let pools: Vec<_> = gold
+        .iter()
+        .copied()
+        .zip(signals.iter().map(|s| s.as_slice()))
+        .collect();
+
+    let calibration = fit_calibration(&items, &pools, &[Feature::Cos, Feature::GapBest]).unwrap();
+    assert!(calibration.fitted);
+    assert_eq!(
+        calibration.skills.features,
+        [Feature::Cos, Feature::GapBest]
+    );
+    assert_eq!(calibration.skills.weights.len(), 2);
+    assert_eq!(calibration.agents.features, [Feature::Cos]);
+    assert_eq!(calibration.agents.weights.len(), 1);
+}
+
+#[test]
+fn the_fit_uses_the_variant_and_features_it_is_given() {
+    let dir = data_dir();
+    // One chunk per text, as WordOverlap scores whole texts.
+    let chunks = |query: &str, texts: &[String]| {
+        let scores = WordOverlap.similarities(query, texts)?;
+        Ok(scores.into_iter().map(|score| vec![score]).collect())
+    };
+    let features = [Feature::Cos, Feature::GapBest];
+    let calibration = fit(dir.path(), TextVariant::T2, &features, chunks).unwrap();
+    assert_eq!(calibration.skills.features, features);
+    assert_eq!(calibration.agents.features, [Feature::Cos]);
+    assert!(calibration.skills.weights[0] > 0.0, "{calibration:?}");
 }
 
 #[test]
@@ -236,6 +302,24 @@ fn evaluate_reports_system1_the_baseline_and_the_criteria() {
         report.contains("| False positives | - | - | 0.0 % |"),
         "{report}"
     );
+}
+
+#[test]
+fn evaluate_refuses_a_head_it_would_score_with_the_wrong_formula() {
+    let dir = data_dir();
+    let head = Head {
+        features: vec![Feature::Cos, Feature::GapBest],
+        weights: vec![10.0, 5.0],
+        bias: -5.0,
+    };
+    let calibration = Calibration {
+        version: 2,
+        fitted: true,
+        skills: head.clone(),
+        agents: head,
+    };
+    let err = evaluate(dir.path(), "test", &WordOverlap, &calibration).unwrap_err();
+    assert!(err.to_string().contains("cos-only"), "{err}");
 }
 
 #[test]

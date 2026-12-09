@@ -2,7 +2,7 @@
 //! so it never touches `~/.skillvolution` nor another test's daemon.
 
 use interprocess::local_socket::{GenericFilePath, Stream, prelude::*};
-use skillvolution_system1::protocol::{ItemRef, ItemText, Request, Response};
+use skillvolution_system1::protocol::{ItemRef, ItemText, Kind, Request, Response};
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
@@ -169,6 +169,7 @@ fn score_asks_for_missing_texts_then_scores_by_id() {
     let score = Request::Score {
         query: "partition duckdb shards".into(),
         items: vec![item("duckdb-shards", "h1"), item("tls-roots", "h2")],
+        kind: Kind::Skill,
     };
     let scores = Response::Scores {
         scores: vec![

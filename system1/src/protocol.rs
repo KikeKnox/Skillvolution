@@ -56,6 +56,7 @@ pub enum Request {
     Score {
         query: String,
         items: Vec<ItemRef>,
+        kind: Kind,
     },
     /// The answer to `NeedTexts`; the daemon then scores the pending `Score`.
     Texts {
@@ -98,6 +99,27 @@ mod tests {
             text,
             format!("Partition data\nduckdb etl\n{}", "é".repeat(BODY_CHARS))
         );
+    }
+
+    #[test]
+    fn score_requests_carry_their_kind() {
+        for kind in [Kind::Skill, Kind::Agent] {
+            let request = Request::Score {
+                query: "q".into(),
+                items: Vec::new(),
+                kind,
+            };
+            let line = serde_json::to_string(&request).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+        }
+        let agent = r#"{"score":{"query":"q","items":[],"kind":"agent"}}"#;
+        assert!(matches!(
+            serde_json::from_str(agent),
+            Ok(Request::Score {
+                kind: Kind::Agent,
+                ..
+            })
+        ));
     }
 
     #[test]

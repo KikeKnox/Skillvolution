@@ -3,8 +3,11 @@ use clap::Parser;
 use skillvolution_eval::{
     baseline, cv, items, split,
     system1_eval::{self, Granite, GraniteGte, Similarity},
+    variants::TextVariant,
 };
-use skillvolution_system1::{calibration::Calibration, fetch::MODEL, paths::system1_dir};
+use skillvolution_system1::{
+    calibration::Calibration, features::Feature, fetch::MODEL, paths::system1_dir,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -35,9 +38,16 @@ enum Cli {
     System1 {
         #[arg(long, value_parser = ["test", "calibration"])]
         set: String,
-        /// Fits a and b on the calibration set instead of reporting.
+        /// Fits the heads on the calibration set instead of reporting (config a only).
         #[arg(long)]
         fit: bool,
+        /// The item texts `--fit` scores.
+        #[arg(long, value_enum, default_value = "t2")]
+        variant: TextVariant,
+        /// The features of the skills head `--fit` fits (comma-separated, `cos` first); the
+        /// agents head is always `cos`.
+        #[arg(long, value_parser = parse_feature, value_delimiter = ',', default_value = "cos,gap_best")]
+        features: Vec<Feature>,
         /// `a` is the daemon's granite scoring; `b` adds the gte reranker over the top 15
         /// and is report-only: it never writes `calibration.json`.
         #[arg(long, value_parser = ["a", "b"], default_value = "a")]
@@ -92,6 +102,8 @@ fn main() -> Result<()> {
         Cli::System1 {
             set,
             fit,
+            variant,
+            features,
             config,
             data_dir,
             model_dir,
@@ -102,24 +114,31 @@ fn main() -> Result<()> {
             if fit && set != "calibration" {
                 bail!("--fit needs --set calibration");
             }
+            if fit && config != "a" {
+                bail!("--fit needs --config a: config b never writes calibration.json");
+            }
             let model_dir = model_dir_or_default(model_dir)?;
-            let sim: Box<dyn Similarity> = match (config.as_str(), reranker_dir) {
-                ("b", Some(reranker_dir)) => Box::new(GraniteGte::load(&model_dir, &reranker_dir)?),
-                ("b", None) => bail!("--config b needs --reranker-dir"),
-                _ => Box::new(Granite::load(&model_dir)?),
-            };
             if fit {
-                let calibration = system1_eval::fit(&data_dir, sim.as_ref())?;
-                println!("{}", system1_eval::describe(&calibration.skills));
-                if config == "a" {
-                    system1_eval::write_calibration(&calibration_out, &calibration)?;
-                    println!("written to {}", calibration_out.display());
-                }
+                let granite = Granite::load(&model_dir)?;
+                let calibration = system1_eval::fit(&data_dir, variant, &features, |q, t| {
+                    granite.chunk_similarities(q, t)
+                })?;
+                println!("skills: {}", system1_eval::describe(&calibration.skills));
+                println!("agents: {}", system1_eval::describe(&calibration.agents));
+                system1_eval::write_calibration(&calibration_out, &calibration)?;
+                println!("written to {}", calibration_out.display());
             } else {
+                let sim: Box<dyn Similarity> = match (config.as_str(), reranker_dir) {
+                    ("b", Some(reranker_dir)) => {
+                        Box::new(GraniteGte::load(&model_dir, &reranker_dir)?)
+                    }
+                    ("b", None) => bail!("--config b needs --reranker-dir"),
+                    _ => Box::new(Granite::load(&model_dir)?),
+                };
                 let calibration = if config == "a" {
                     Calibration::embedded()?
                 } else {
-                    system1_eval::fit(&data_dir, sim.as_ref())?
+                    system1_eval::fit_similarity(&data_dir, sim.as_ref())?
                 };
                 let report = if sweep.is_empty() {
                     system1_eval::evaluate(&data_dir, &set, sim.as_ref(), &calibration)?
@@ -142,6 +161,10 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn parse_feature(name: &str) -> Result<Feature, String> {
+    serde_json::from_value(name.into()).map_err(|_| format!("unknown feature `{name}`"))
 }
 
 fn model_dir_or_default(model_dir: Option<PathBuf>) -> Result<PathBuf> {

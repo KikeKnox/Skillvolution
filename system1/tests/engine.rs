@@ -6,7 +6,7 @@ use skillvolution_system1::{
     daemon::ItemScorer,
     engine::ModelScorer,
     fetch::{MODEL, fetch},
-    protocol::{ItemRef, ItemText},
+    protocol::{ItemRef, ItemText, Kind},
 };
 use std::{path::PathBuf, time::Duration};
 use tempfile::TempDir;
@@ -55,7 +55,7 @@ fn without_the_model_the_scorer_is_never_ready_and_refuses_to_score() {
     let scorer = ModelScorer::start(&MODEL, home.path().join("models/none"), cache).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     assert!(!scorer.ready());
-    assert!(scorer.score("query", &[]).is_err());
+    assert!(scorer.score("query", &[], Kind::Skill).is_err());
 }
 
 #[test]
@@ -86,6 +86,7 @@ fn the_duckdb_query_scores_its_skill_above_an_unrelated_one() {
         .score(
             "Run SQL over a large parquet file to summarize sales",
             &items,
+            Kind::Skill,
         )
         .unwrap();
     assert_eq!(scores[0].0, "duckdb");

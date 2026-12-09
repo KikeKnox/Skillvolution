@@ -3,7 +3,7 @@
 
 use crate::{
     paths,
-    protocol::{ItemRef, ItemText, Request, Response},
+    protocol::{ItemRef, ItemText, Kind, Request, Response},
 };
 use anyhow::{Context, Result};
 use interprocess::local_socket::{
@@ -28,8 +28,8 @@ pub trait ItemScorer: Send + Sync {
     /// The hashes among `items` whose text the scorer does not have yet.
     fn missing(&self, items: &[ItemRef]) -> Vec<String>;
     fn add_texts(&self, texts: Vec<ItemText>);
-    /// `(id, score)` for each item, in order.
-    fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>>;
+    /// `(id, score)` for each item, in order, from the head of `kind`.
+    fn score(&self, query: &str, items: &[ItemRef], kind: Kind) -> Result<Vec<(String, f32)>>;
 }
 
 /// Serves until no client has been connected for `grace`, or a client sends `Shutdown`.
@@ -177,7 +177,7 @@ fn handle(stream: &Stream, scoring: &Scoring, connections: &Connections) -> Resu
 }
 
 /// A `Score` waiting for the texts it asked for.
-type Pending = Option<(String, Vec<ItemRef>)>;
+type Pending = Option<(String, Vec<ItemRef>, Kind)>;
 
 fn answer(request: Request, scoring: &Scoring, pending: &mut Pending) -> Response {
     match request {
@@ -186,23 +186,23 @@ fn answer(request: Request, scoring: &Scoring, pending: &mut Pending) -> Respons
             ready: scoring.scorer.ready(),
         },
         Request::Shutdown => Response::Bye,
-        Request::Score { query, items } => {
+        Request::Score { query, items, kind } => {
             let hashes = scoring.missing(&items);
             if !hashes.is_empty() {
-                *pending = Some((query, items));
+                *pending = Some((query, items, kind));
                 return Response::NeedTexts { hashes };
             }
-            scores(scoring.scorer.score(&query, &items))
+            scores(scoring.scorer.score(&query, &items, kind))
         }
         Request::Texts { texts } => {
-            let Some((query, items)) = pending.take() else {
+            let Some((query, items, kind)) = pending.take() else {
                 return Response::Error {
                     message: "texts without a pending score".into(),
                 };
             };
             scoring.add_texts(texts, &items);
             // An error if another connection is still embedding some of these texts.
-            scores(scoring.scorer.score(&query, &items))
+            scores(scoring.scorer.score(&query, &items, kind))
         }
     }
 }
@@ -358,7 +358,12 @@ mod tests {
             known.extend(texts.into_iter().map(|text| (text.hash, text.text)));
         }
 
-        fn score(&self, _query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+        fn score(
+            &self,
+            _query: &str,
+            items: &[ItemRef],
+            _kind: Kind,
+        ) -> Result<Vec<(String, f32)>> {
             let texts = self.texts.lock().unwrap();
             items
                 .iter()
@@ -388,6 +393,7 @@ mod tests {
         let score = Request::Score {
             query: "q".into(),
             items: items.clone(),
+            kind: Kind::Skill,
         };
         let texts: Vec<ItemText> = items
             .iter()
@@ -434,6 +440,7 @@ mod tests {
         let score = Request::Score {
             query: "q".into(),
             items: vec![item.clone()],
+            kind: Kind::Skill,
         };
 
         thread::scope(|scope| {

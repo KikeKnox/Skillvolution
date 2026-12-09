@@ -8,7 +8,7 @@ use skillvolution_system1::{
     engine::ModelScorer,
     fetch::{self, MODEL},
     paths::system1_dir,
-    protocol::{ItemRef, ItemText},
+    protocol::{ItemRef, ItemText, Kind},
 };
 use std::{
     collections::HashMap,
@@ -115,7 +115,7 @@ impl ItemScorer for FakeScorer {
         known.extend(texts.into_iter().map(|text| (text.hash, text.text)));
     }
 
-    fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+    fn score(&self, query: &str, items: &[ItemRef], _kind: Kind) -> Result<Vec<(String, f32)>> {
         if !self.ready() {
             bail!("the System 1 model is not loaded");
         }

@@ -6,7 +6,10 @@ mod system1_common;
 
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
 use skillvolution::system1::Client;
-use skillvolution_system1::{paths::socket_name, protocol::ItemRef};
+use skillvolution_system1::{
+    paths::socket_name,
+    protocol::{ItemRef, Kind},
+};
 use std::time::{Duration, Instant};
 use system1_common::{Home, enter, lock_env};
 
@@ -32,13 +35,17 @@ fn the_client_spawns_the_daemon_once_and_scores() {
     assert!(first.ready());
     let items = [item("a", "rust async runtime"), item("b", "cooking pasta")];
     let scores = first
-        .score("rust runtime", &items, TIMEOUT)
+        .score("rust runtime", &items, Kind::Skill, TIMEOUT)
         .unwrap()
         .unwrap();
     assert_eq!(scores, vec![("a".to_string(), 1.0), ("b".to_string(), 0.0)]);
     // The texts are cached by hash now, so the second score needs no round trip for them.
     assert_eq!(
-        first.score("pasta", &items, TIMEOUT).unwrap().unwrap()[1].1,
+        first
+            .score("pasta", &items, Kind::Skill, TIMEOUT)
+            .unwrap()
+            .unwrap()[1]
+            .1,
         1.0
     );
 
@@ -46,7 +53,11 @@ fn the_client_spawns_the_daemon_once_and_scores() {
     std::fs::remove_dir_all(home.system1_dir().join("bin")).unwrap();
     let mut second = Client::connect_or_spawn(TIMEOUT).unwrap();
     assert_eq!(
-        second.score("pasta", &items, TIMEOUT).unwrap().unwrap()[1].1,
+        second
+            .score("pasta", &items, Kind::Skill, TIMEOUT)
+            .unwrap()
+            .unwrap()[1]
+            .1,
         1.0
     );
 }

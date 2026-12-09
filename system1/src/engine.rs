@@ -103,7 +103,7 @@ impl ItemScorer for ModelScorer {
         }
     }
 
-    fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+    fn score(&self, query: &str, items: &[ItemRef], kind: Kind) -> Result<Vec<(String, f32)>> {
         let (ids, signals): (Vec<String>, Vec<ItemSignals>) = self
             .chunk_scores(query, items)?
             .into_iter()
@@ -117,7 +117,7 @@ impl ItemScorer for ModelScorer {
                 )
             })
             .unzip();
-        let probabilities = self.calibration.head(Kind::Skill).scores(&signals);
+        let probabilities = self.calibration.head(kind).scores(&signals);
         Ok(ids.into_iter().zip(probabilities).collect())
     }
 }

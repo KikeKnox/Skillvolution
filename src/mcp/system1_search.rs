@@ -11,7 +11,7 @@ use crate::vault::{Event, SkillMetadata, SkillView, search_query_for_event};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use skillvolution_system1::protocol::{ItemRef, THRESHOLD, item_text, shown_score};
+use skillvolution_system1::protocol::{ItemRef, Kind, THRESHOLD, item_text, shown_score};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -82,7 +82,7 @@ impl Server {
             visible
         };
         let items = self.items_of(visible.iter());
-        let Some(scores) = self.system1_scores(&args.query, &items, deadline) else {
+        let Some(scores) = self.system1_scores(&args.query, &items, Kind::Skill, deadline) else {
             return Ok(None);
         };
         let mut by_id: HashMap<String, SkillMetadata> = visible
@@ -121,7 +121,7 @@ impl Server {
         }
         let visible = self.vault.all_visible(self.project.as_deref(), "agent")?;
         let items = self.items_of(visible.iter());
-        let Some(scores) = self.system1_scores(&args.query, &items, deadline) else {
+        let Some(scores) = self.system1_scores(&args.query, &items, Kind::Agent, deadline) else {
             return Ok(None);
         };
         mcp_agents::search_scored(
@@ -235,18 +235,19 @@ impl Server {
         }
     }
 
-    /// `(id, score)` for the items at or above `THRESHOLD`, best first, with the score
-    /// rounded to 3 decimals; `None` when System 1 cannot answer by `deadline`. Call after
-    /// `system1_ready`.
+    /// `(id, score)` for the items at or above `THRESHOLD` under the head of `kind`, best first,
+    /// with the score rounded to 3 decimals; `None` when System 1 cannot answer by `deadline`.
+    /// Call after `system1_ready`.
     fn system1_scores(
         &mut self,
         query: &str,
         items: &[(ItemRef, String)],
+        kind: Kind,
         deadline: Instant,
     ) -> Option<Vec<(String, f64)>> {
         let client = self.system1.as_mut()?;
         let left = deadline.saturating_duration_since(Instant::now());
-        let scores = match client.score(query, items, left) {
+        let scores = match client.score(query, items, kind, left) {
             Ok(Some(scores)) => scores,
             // The daemon cannot score yet, for instance while it embeds the texts another
             // search sent: lexical this time, same connection next time.
