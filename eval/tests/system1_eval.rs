@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skillvolution_eval::{
-    items::Item,
+    data::load_queries,
+    items::{Item, load_items},
     system1_eval::{
         Granite, Similarity, evaluate, fit, fit_calibration, fit_logistic, fit_similarity,
         write_calibration,
@@ -9,12 +10,21 @@ use skillvolution_eval::{
     variants::TextVariant,
 };
 use skillvolution_system1::{
+    cache::{ITEM_TEXT_VERSION, VectorCache},
     calibration::Calibration,
+    daemon::ItemScorer,
+    engine::ModelScorer,
     features::{Feature, Head, ItemSignals},
     fetch::MODEL,
     paths::system1_dir,
+    protocol::{ItemRef, ItemText, Kind, item_texts},
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread::sleep,
+    time::Duration,
+};
 
 /// The share of the query's long words that appear in the item text: no model needed.
 struct WordOverlap;
@@ -335,4 +345,63 @@ fn granite_scores_a_related_text_above_an_unrelated_one() {
         .similarities("Run SQL over a large parquet file", &texts)
         .unwrap();
     assert!(scores[0] > scores[1], "{scores:?}");
+}
+
+/// The granite model: `SYSTEM1_MODEL_DIR`, or the Hugging Face snapshot of the pinned model.
+fn model_dir() -> PathBuf {
+    std::env::var_os("SYSTEM1_MODEL_DIR").map_or_else(
+        || {
+            PathBuf::from(
+                "/home/ldjoe/.cache/huggingface/hub/models--ibm-granite--granite-embedding-97m-multilingual-r2/snapshots/d0638e6c9b1f30388df3fd3187951b547c422883",
+            )
+        },
+        PathBuf::from,
+    )
+}
+
+#[test]
+#[ignore = "needs the granite model and eval-data/ (SYSTEM1_MODEL_DIR overrides the model)"]
+fn evaluate_uses_the_production_scores() {
+    let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval-data");
+    let items: Vec<Item> = load_items(&data_dir.join("items.json"))
+        .unwrap()
+        .into_iter()
+        .filter(|item| !item.builtin)
+        // A debug build embeds slowly: the first items are enough to compare two paths.
+        .take(60)
+        .collect();
+    let queries = load_queries(&data_dir.join("calibration.v1.jsonl")).unwrap();
+
+    // The reference: a scorer of its own, fed as the MCP feeds the daemon.
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = VectorCache::open(cache_dir.path(), &MODEL.id(), ITEM_TEXT_VERSION).unwrap();
+    let scorer = ModelScorer::start(&MODEL, model_dir(), cache).unwrap();
+    while !scorer.ready() {
+        sleep(Duration::from_millis(100));
+    }
+    let mut refs = Vec::new();
+    let mut new_texts = Vec::new();
+    for item in &items {
+        for text in item_texts(&item.description, &item.tags, &item.content) {
+            let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+            refs.push(ItemRef {
+                id: item.id.clone(),
+                version: item.version,
+                hash: hash.clone(),
+            });
+            new_texts.push(ItemText { hash, text });
+        }
+    }
+    scorer.add_texts(new_texts);
+
+    let granite = Granite::load(&model_dir()).unwrap();
+    let head = Calibration::embedded().unwrap().skills;
+    for query in queries.iter().take(3) {
+        let expected = scorer.score(&query.query, &refs, Kind::Skill).unwrap();
+        let actual = granite.probabilities(&query.query, &items, &head).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        for ((id, p), q) in expected.iter().zip(&actual) {
+            assert!((p - q).abs() < 1e-6, "{id}: {p} vs {q}");
+        }
+    }
 }

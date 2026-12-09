@@ -19,7 +19,7 @@ use skillvolution_system1::{
     features::{Feature, Head, ItemSignals, feature_rows},
     fetch::MODEL,
     model::{Scorer, gte_reranker::GteReranker},
-    protocol::{ItemRef, ItemText, THRESHOLD, shown_score},
+    protocol::{ItemRef, ItemText, Kind, THRESHOLD, item_texts, shown_score},
 };
 use std::{collections::BTreeSet, fs, path::Path, thread::sleep, time::Duration};
 
@@ -37,6 +37,23 @@ const STEP_TOLERANCE: f64 = 1e-9;
 pub trait Similarity {
     /// One score per text, in order. `f32::NEG_INFINITY` means "never suggested".
     fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>>;
+
+    /// The probability `head` gives each of `items` for `query`, in order: the item's single
+    /// text scored by `similarities`. Configuration A overrides it with the production scorer.
+    fn probabilities(&self, query: &str, items: &[Item], head: &Head) -> Result<Vec<f32>> {
+        if head.features != [Feature::Cos] {
+            bail!(
+                "a raw similarity only supports a cos-only head, not {:?}",
+                head.features
+            );
+        }
+        let texts: Vec<String> = items
+            .iter()
+            .flat_map(|item| variants::texts(TextVariant::T0, item))
+            .collect();
+        let scores = self.similarities(query, &texts)?;
+        Ok(scores.iter().map(|&x| head.p(&[f64::from(x)])).collect())
+    }
 }
 
 /// Configuration A: granite embeddings, as the daemon scores them.
@@ -76,26 +93,36 @@ impl Granite {
 
     /// `texts` as items named by their hash, embedding the ones not in the cache yet.
     fn embedded_refs(&self, texts: &[String]) -> Vec<ItemRef> {
-        let refs: Vec<ItemRef> = texts
+        let entries: Vec<(ItemRef, &str)> = texts
             .iter()
-            .map(|text| ItemRef {
-                id: String::new(),
-                version: 0,
-                hash: format!("{:x}", Sha256::digest(text.as_bytes())),
-            })
+            .map(|text| (text_ref("", 0, text), text.as_str()))
             .collect();
+        self.embed_missing(&entries);
+        entries.into_iter().map(|(item, _)| item).collect()
+    }
+
+    /// Embeds the texts of `entries` that the cache does not have yet.
+    fn embed_missing(&self, entries: &[(ItemRef, &str)]) {
+        let refs: Vec<ItemRef> = entries.iter().map(|(item, _)| item.clone()).collect();
         let missing: BTreeSet<String> = self.scorer.missing(&refs).into_iter().collect();
-        let new_texts = refs
+        let new_texts = entries
             .iter()
-            .zip(texts)
             .filter(|(item, _)| missing.contains(&item.hash))
             .map(|(item, text)| ItemText {
                 hash: item.hash.clone(),
-                text: text.clone(),
+                text: (*text).to_owned(),
             })
             .collect();
         self.scorer.add_texts(new_texts);
-        refs
+    }
+}
+
+/// The reference to one text of an item, named by the text's hash as the MCP names it.
+fn text_ref(id: &str, version: i64, text: &str) -> ItemRef {
+    ItemRef {
+        id: id.to_owned(),
+        version,
+        hash: format!("{:x}", Sha256::digest(text.as_bytes())),
     }
 }
 
@@ -104,6 +131,27 @@ impl Similarity for Granite {
         let refs = self.embedded_refs(texts);
         let scores = self.scorer.raw_scores(query, &refs)?;
         Ok(scores.into_iter().map(|(_, score)| score).collect())
+    }
+
+    /// Scores as the MCP does: every text of every item through `ModelScorer::score` with the
+    /// calibration it ships with, so `head` is not used.
+    fn probabilities(&self, query: &str, items: &[Item], _head: &Head) -> Result<Vec<f32>> {
+        let entries: Vec<(ItemRef, String)> = items
+            .iter()
+            .flat_map(|item| {
+                item_texts(&item.description, &item.tags, &item.content)
+                    .into_iter()
+                    .map(|text| (text_ref(&item.id, item.version, &text), text))
+            })
+            .collect();
+        let borrowed: Vec<(ItemRef, &str)> = entries
+            .iter()
+            .map(|(item, text)| (item.clone(), text.as_str()))
+            .collect();
+        self.embed_missing(&borrowed);
+        let refs: Vec<ItemRef> = entries.into_iter().map(|(item, _)| item).collect();
+        let scores = self.scorer.score(query, &refs, Kind::Skill)?;
+        Ok(scores.into_iter().map(|(_, p)| p).collect())
     }
 }
 
@@ -353,12 +401,11 @@ pub fn evaluate(
     sim: &dyn Similarity,
     calibration: &Calibration,
 ) -> Result<String> {
-    require_cos_only(&calibration.skills)?;
     let data = Data::load(data_dir)?;
     let unseen = load_unseen(&data_dir.join("split.json"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
-    let raw = data.raw_scores(sim, &queries)?;
-    let preds = data.suggestions(&queries, &raw, &calibration.skills, THRESHOLD);
+    let probabilities = data.probabilities(sim, &queries, &calibration.skills)?;
+    let preds = data.suggestions(&queries, &probabilities, THRESHOLD);
     let system = report(&data.gold, &preds, &queries, &unseen);
 
     let lexical = baseline::predict(data_dir, set)?;
@@ -403,18 +450,6 @@ pub fn evaluate(
     ))
 }
 
-/// `evaluate` and `sweep` score one item at a time from its raw score, which only a cos-only
-/// head allows; scoring with the production path is still to come.
-fn require_cos_only(head: &Head) -> Result<()> {
-    if head.features != [Feature::Cos] {
-        bail!(
-            "evaluate and sweep only support a cos-only skills head, not {:?}",
-            head.features
-        );
-    }
-    Ok(())
-}
-
 /// A head as the reports print it: each feature with its weight, then the bias.
 pub fn describe(head: &Head) -> String {
     let terms: Vec<String> = head
@@ -435,18 +470,17 @@ pub fn sweep(
     calibration: &Calibration,
     thresholds: &[f64],
 ) -> Result<String> {
-    require_cos_only(&calibration.skills)?;
     let data = Data::load(data_dir)?;
     let unseen = load_unseen(&data_dir.join("split.json"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
-    let raw = data.raw_scores(sim, &queries)?;
+    let probabilities = data.probabilities(sim, &queries, &calibration.skills)?;
     let mut out = format!(
         "## Threshold sweep ({set})\n\n\
          | Threshold | Exact seen | Exact unseen | Recall@3 seen | Recall@3 unseen | FP | FP es | Exact all |\n\
          |---|---|---|---|---|---|---|---|\n"
     );
     for &threshold in thresholds {
-        let preds = data.suggestions(&queries, &raw, &calibration.skills, threshold);
+        let preds = data.suggestions(&queries, &probabilities, threshold);
         let r = report(&data.gold, &preds, &queries, &unseen);
         out.push_str(&format!(
             "| {threshold:.3} | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % |\n",
@@ -465,7 +499,6 @@ pub fn sweep(
 /// The items to score, with the gold, loaded from `data_dir`.
 struct Data {
     items: Vec<Item>,
-    texts: Vec<String>,
     gold: Gold,
 }
 
@@ -475,19 +508,34 @@ impl Data {
             .into_iter()
             .filter(|item| !item.builtin)
             .collect();
-        let texts = items
+        let gold = load_gold(&data_dir.join("gold.v1.json"))?;
+        Ok(Self { items, gold })
+    }
+
+    /// The raw score of every item for each query, in the order of `queries` and `items`: what
+    /// config B's fit needs, since its logits have no production scorer.
+    fn raw_scores(&self, sim: &dyn Similarity, queries: &[Query]) -> Result<Vec<Vec<f32>>> {
+        let texts: Vec<String> = self
+            .items
             .iter()
             .flat_map(|item| variants::texts(TextVariant::T0, item))
             .collect();
-        let gold = load_gold(&data_dir.join("gold.v1.json"))?;
-        Ok(Self { items, texts, gold })
-    }
-
-    /// Raw scores of every item for each query, in the order of `queries` and `items`.
-    fn raw_scores(&self, sim: &dyn Similarity, queries: &[Query]) -> Result<Vec<Vec<f32>>> {
         queries
             .iter()
-            .map(|q| sim.similarities(&q.query, &self.texts))
+            .map(|q| sim.similarities(&q.query, &texts))
+            .collect()
+    }
+
+    /// The probability of every item for each query, in the order of `queries` and `items`.
+    fn probabilities(
+        &self,
+        sim: &dyn Similarity,
+        queries: &[Query],
+        head: &Head,
+    ) -> Result<Vec<Vec<f32>>> {
+        queries
+            .iter()
+            .map(|q| sim.probabilities(&q.query, &self.items, head))
             .collect()
     }
 
@@ -495,19 +543,18 @@ impl Data {
     fn suggestions(
         &self,
         queries: &[Query],
-        raw: &[Vec<f32>],
-        head: &Head,
+        probabilities: &[Vec<f32>],
         threshold: f64,
     ) -> Vec<Prediction> {
         queries
             .iter()
-            .zip(raw)
+            .zip(probabilities)
             .map(|(query, scores)| {
                 let mut hits: Vec<(&str, f32)> = self
                     .items
                     .iter()
                     .zip(scores)
-                    .map(|(item, &x)| (item.id.as_str(), head.p(&[f64::from(x)])))
+                    .map(|(item, &p)| (item.id.as_str(), p))
                     .filter(|&(_, p)| shown_score(p) >= threshold)
                     .collect();
                 hits.sort_by(|x, y| y.1.total_cmp(&x.1));
