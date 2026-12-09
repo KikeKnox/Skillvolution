@@ -333,17 +333,20 @@ fn the_first_search_after_the_model_loaded_uses_system1() {
 
 #[test]
 fn a_search_while_the_model_loads_is_lexical_and_keeps_the_daemon() {
+    // Loading takes longer than the server's start (at most 2 s to connect) plus one search's
+    // 2 s budget, so the first search cannot see the model ready however slow the start.
     let setup = setup_with_three_skills();
     let started = Instant::now();
-    let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(3_000));
+    let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(5_000));
 
+    let searched = Instant::now();
     let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
     assert_eq!(page["engine"], "lexical");
-    assert!(started.elapsed() < Duration::from_millis(3_000));
+    assert!(searched.elapsed() < Duration::from_millis(2_500));
 
     // Had the server dropped its connection, the daemon would have left after its 1 s grace
-    // and the next search would start a new one, loading for another 3 s.
-    std::thread::sleep(Duration::from_millis(4_000).saturating_sub(started.elapsed()));
+    // and the next search would start a new one, loading for another 5 s.
+    std::thread::sleep(Duration::from_millis(6_000).saturating_sub(started.elapsed()));
     let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
     assert_eq!(page["engine"], "system1");
 }
