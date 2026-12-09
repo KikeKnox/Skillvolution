@@ -1,5 +1,7 @@
 //! System 1: the fast skill-selection stage evaluated by `skillvolution-eval`.
 
+#[cfg(feature = "protocol")]
+pub mod bm25;
 #[cfg(feature = "engine")]
 pub mod cache;
 #[cfg(feature = "engine")]
