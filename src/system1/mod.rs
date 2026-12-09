@@ -31,6 +31,9 @@ const BINARY: &str = if cfg!(windows) {
 /// How often `connect_or_spawn` retries while a freshly started daemon binds its socket, and
 /// `wait_ready` while its model loads.
 const POLL: Duration = Duration::from_millis(25);
+/// What `wait_ready` leaves of its deadline: room for its last hello to come back, since a
+/// request that times out costs the connection, and for the score that follows.
+const ANSWER_TIME: Duration = Duration::from_millis(500);
 
 /// Where `install` puts the daemon binary: `~/.skillvolution/system1/bin/`.
 pub fn binary_path() -> Result<PathBuf> {
@@ -159,11 +162,12 @@ impl Client {
         self.ready
     }
 
-    /// Whether the daemon's model is loaded, asking again every `POLL` until `deadline` while
-    /// it loads. A loaded model stays loaded, so from then on this costs no round trip.
+    /// Whether the daemon's model is loaded, asking again every `POLL` while it loads, until
+    /// `ANSWER_TIME` before `deadline`. A loaded model stays loaded, so from then on this costs
+    /// no round trip.
     pub fn wait_ready(&mut self, deadline: Instant) -> Result<bool> {
         while !self.ready {
-            if Instant::now() + POLL >= deadline {
+            if Instant::now() + POLL + ANSWER_TIME >= deadline {
                 return Ok(false);
             }
             sleep(POLL);
