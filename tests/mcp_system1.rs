@@ -140,11 +140,12 @@ fn ids(page: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// A setup whose skills score 1.0, 0.75 and 0.25 for the query `RUST_QUERY`.
-fn setup_with_three_skills() -> Setup {
+/// A setup whose skills score 1.0, 0.75, 0.5 and 0.25 for the query `RUST_QUERY`.
+fn setup_with_four_skills() -> Setup {
     let setup = Setup::new(true);
     setup.skill("full-match", "rust async runtime tokio");
     setup.skill("three-words", "rust async runtime");
+    setup.skill("two-words", "rust async");
     setup.skill("one-word", "rust");
     setup
 }
@@ -206,15 +207,20 @@ fn without_system1_search_is_todays_lexical_search_with_an_engine() {
 }
 
 #[test]
-fn search_returns_only_items_at_or_above_0_700_sorted_with_score_and_engine() {
-    let setup = setup_with_three_skills();
+fn search_returns_only_items_at_or_above_the_threshold_sorted_with_score_and_engine() {
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
 
     let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
-    assert_eq!(ids(&page, "skills"), ["full-match", "three-words"]);
+    assert_eq!(
+        ids(&page, "skills"),
+        ["full-match", "three-words", "two-words"]
+    );
     assert_eq!(page["skills"][0]["score"], 1.0);
     assert_eq!(page["skills"][1]["score"], 0.75);
-    assert_eq!(page["total"], 2);
+    // 0.5 clears the 0.350 threshold but would not clear 0.700.
+    assert_eq!(page["skills"][2]["score"], 0.5);
+    assert_eq!(page["total"], 3);
     assert_eq!(page["has_more"], false);
     assert_eq!(page["engine"], "system1");
 
@@ -225,23 +231,23 @@ fn search_returns_only_items_at_or_above_0_700_sorted_with_score_and_engine() {
     assert_eq!(ids(&second, "skills"), ["three-words"]);
     let first = mcp.call("search_skills", json!({"query": RUST_QUERY, "limit": 1}));
     assert_eq!(first["has_more"], true);
-    assert_eq!(first["total"], 2);
+    assert_eq!(first["total"], 3);
 }
 
 #[test]
 fn an_empty_query_lists_the_catalog() {
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
 
     let page = mcp.call("search_skills", json!({"query": ""}));
-    assert_eq!(page["total"], 3);
+    assert_eq!(page["total"], 4);
     assert_eq!(page["engine"], "lexical");
     assert!(page["skills"][0].get("score").is_none());
 }
 
 #[test]
 fn the_search_event_omits_the_query_when_system1_answered() {
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
     mcp.call("search_skills", json!({"query": RUST_QUERY}));
 
@@ -249,13 +255,13 @@ fn the_search_event_omits_the_query_when_system1_answered() {
     assert_eq!(search.len(), 1);
     assert_eq!(
         search[0].data,
-        json!({"engine": "system1", "total": 2, "ids": ["full-match", "three-words"]})
+        json!({"engine": "system1", "total": 3, "ids": ["full-match", "three-words", "two-words"]})
     );
 }
 
 #[test]
 fn the_fallback_event_omits_the_query_when_system1_was_enabled_at_start() {
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
     setup
         .home
@@ -280,7 +286,7 @@ fn the_fallback_event_omits_the_query_when_system1_was_enabled_at_start() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_killed_daemon_falls_back_to_lexical_within_two_seconds_then_restarts() {
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
     assert_eq!(
         mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
@@ -323,7 +329,7 @@ fn a_killed_daemon_falls_back_to_lexical_within_two_seconds_then_restarts() {
 #[test]
 fn the_first_search_after_the_model_loaded_uses_system1() {
     // The server connects at start, while the daemon's model is still loading.
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(1_000));
     std::thread::sleep(Duration::from_millis(1_500));
 
@@ -335,7 +341,7 @@ fn the_first_search_after_the_model_loaded_uses_system1() {
 fn a_search_while_the_model_loads_is_lexical_and_keeps_the_daemon() {
     // Loading takes longer than the server's start (at most 2 s to connect) plus one search's
     // 2 s budget, so the first search cannot see the model ready however slow the start.
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let started = Instant::now();
     let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(5_000));
 
@@ -353,7 +359,7 @@ fn a_search_while_the_model_loads_is_lexical_and_keeps_the_daemon() {
 
 #[test]
 fn disabling_mid_session_falls_back_to_lexical() {
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
     assert_eq!(
         mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
@@ -405,7 +411,7 @@ fn builtin_agents_are_listed_without_score() {
 fn a_long_query_on_the_lexical_path_is_cut_at_a_char_boundary() {
     // System 1 is enabled but the daemon is not there to answer: a 600-byte query of
     // two-byte characters must not trip the 512-byte limit nor split a character.
-    let setup = setup_with_three_skills();
+    let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
     setup
         .home

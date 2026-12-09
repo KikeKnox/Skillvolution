@@ -397,7 +397,7 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
 
 - **What changes.** With System 1 enabled when the MCP server starts, the search tools
   take a work description of up to 2,000 characters and return only items with a
-  calibrated `score` of 0.700 or more, marked `engine: "system1"`. Otherwise results come
+  calibrated `score` of 0.350 or more (each item is scored as the better of its description-and-tags text and its body text), marked `engine: "system1"`. Otherwise results come
   from the keyword ranking, marked `engine: "lexical"`. The built-in agents (sv-high,
   sv-mid, sv-low) are never scored. Disabling applies from the next search; after
   enabling, restart your client if it started without System 1.

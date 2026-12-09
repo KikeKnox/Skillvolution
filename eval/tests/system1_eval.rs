@@ -278,10 +278,21 @@ fn the_fit_uses_the_variant_and_features_it_is_given() {
         Ok(scores.into_iter().map(|score| vec![score]).collect())
     };
     let features = [Feature::Cos, Feature::GapBest];
-    let calibration = fit(dir.path(), TextVariant::T2, &features, chunks).unwrap();
+    let (calibration, skipped) = fit(dir.path(), TextVariant::T2, &features, chunks).unwrap();
+    // c2's gold is the unseen item: it stays out of the fit.
+    assert_eq!(skipped, 1);
     assert_eq!(calibration.skills.features, features);
     assert_eq!(calibration.agents.features, [Feature::Cos]);
     assert!(calibration.skills.weights[0] > 0.0, "{calibration:?}");
+}
+
+#[test]
+fn the_fit_refuses_bm25_because_the_daemon_is_never_sent_it() {
+    let dir = data_dir();
+    let chunks = |_: &str, _: &[String]| -> anyhow::Result<Vec<Vec<f32>>> { unreachable!() };
+    let features = [Feature::Cos, Feature::Bm25Rel];
+    let error = fit(dir.path(), TextVariant::T2, &features, chunks).unwrap_err();
+    assert!(error.to_string().contains("BM25 is not sent"), "{error}");
 }
 
 #[test]
@@ -351,9 +362,13 @@ fn granite_scores_a_related_text_above_an_unrelated_one() {
 fn model_dir() -> PathBuf {
     std::env::var_os("SYSTEM1_MODEL_DIR").map_or_else(
         || {
-            PathBuf::from(
-                "/home/ldjoe/.cache/huggingface/hub/models--ibm-granite--granite-embedding-97m-multilingual-r2/snapshots/d0638e6c9b1f30388df3fd3187951b547c422883",
-            )
+            let home = std::env::var("HOME").unwrap();
+            let repo = format!("models--{}", MODEL.repo.replace('/', "--"));
+            PathBuf::from(home)
+                .join(".cache/huggingface/hub")
+                .join(repo)
+                .join("snapshots")
+                .join(MODEL.revision)
         },
         PathBuf::from,
     )

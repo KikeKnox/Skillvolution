@@ -139,8 +139,8 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   plus 60 seconds, then exits. Query text is held in memory for the request only.
 - **MCP.** The server decides once, at start, whether System 1 is enabled (config
   `[system1] enabled` and the binary present). If so, `search_skills` and `search_agents`
-  take a description of up to 2,000 characters and return the items scoring 0.700 or
-  more with `engine: "system1"`; otherwise they use the lexical ranking below with
+  take a description of up to 2,000 characters and return the items with a calibrated score of 0.350 or
+  more (each item scored as the better of its description-and-tags text and its body text) with `engine: "system1"`; otherwise they use the lexical ranking below with
   `engine: "lexical"`. The built-in agents (sv-high, sv-mid, sv-low) are never scored.
 - **Update.** `update` runs the new binary's `system1 install` when System 1 is
   installed, so client and daemon never differ in version.

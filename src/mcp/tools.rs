@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use skillvolution_system1::protocol::THRESHOLD;
 
 /// separated by single hyphens. Applies to skill ids and, separately, to each
 /// tag (tags additionally cap at 32 bytes and 8 items — see `validate_tags`).
@@ -9,8 +10,16 @@ const SYSTEM1_ASK: &str = "Describe what you are about to do in your next steps,
 /// The longest `query` (in characters) when System 1 is enabled.
 pub(super) const SYSTEM1_QUERY_CHARS: usize = 2000;
 
-const SYSTEM1_SKILLS_DESCRIPTION: &str = "Search the shared skill vault before starting a non-trivial task, and again whenever you hit something you don't know how to do (matching skills may also be suggested with each request). Ranks skills by how well they match what you describe, using a local model, and returns only those scoring at least 0.700, best first. Returns `skills` (metadata only: id, version, description, tags, the current version's helped/failed/not_applicable counts, and `score` — call get_skill for the body), `total`, `has_more` for pagination, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). An empty query lists the catalog. ";
-const SYSTEM1_AGENTS_DESCRIPTION: &str = "Search the vault's subagents (and the built-in tier agents sv-high, sv-mid, sv-low) visible from this project, before delegating work to a subagent. Ranks vault agents by how well they match what you describe, using a local model, and returns only those scoring at least 0.700, best first, with a `score`; the built-in tier agents are always listed after them, without a score. An empty query lists them all. Returns `agents` (metadata only, never the prompt: id, version, tier, description, `installed` (local, global, both, or no) and `outdated` (an installed copy is an older version)), `total`, `has_more`, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). Install one with install_agent, delegate to it by the name install_agent returns, then call report_skill_outcome with its id and version. ";
+fn system1_skills_description() -> String {
+    format!(
+        "Search the shared skill vault before starting a non-trivial task, and again whenever you hit something you don't know how to do (matching skills may also be suggested with each request). Ranks skills by how well they match what you describe, using a local model, and returns only those scoring at least {THRESHOLD:.3}, best first. Returns `skills` (metadata only: id, version, description, tags, the current version's helped/failed/not_applicable counts, and `score` — call get_skill for the body), `total`, `has_more` for pagination, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). An empty query lists the catalog. "
+    )
+}
+fn system1_agents_description() -> String {
+    format!(
+        "Search the vault's subagents (and the built-in tier agents sv-high, sv-mid, sv-low) visible from this project, before delegating work to a subagent. Ranks vault agents by how well they match what you describe, using a local model, and returns only those scoring at least {THRESHOLD:.3}, best first, with a `score`; the built-in tier agents are always listed after them, without a score. An empty query lists them all. Returns `agents` (metadata only, never the prompt: id, version, tier, description, `installed` (local, global, both, or no) and `outdated` (an installed copy is an older version)), `total`, `has_more`, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). Install one with install_agent, delegate to it by the name install_agent returns, then call report_skill_outcome with its id and version. "
+    )
+}
 
 /// The tool list. With `system1`, the two search tools ask for a description of the next
 /// steps (up to `SYSTEM1_QUERY_CHARS` characters) instead of English keywords.
@@ -19,8 +28,8 @@ pub(crate) fn tools(system1: bool) -> Value {
     if system1 {
         for tool in tools.as_array_mut().into_iter().flatten() {
             let description = match tool["name"].as_str() {
-                Some("search_skills") => SYSTEM1_SKILLS_DESCRIPTION,
-                Some("search_agents") => SYSTEM1_AGENTS_DESCRIPTION,
+                Some("search_skills") => system1_skills_description(),
+                Some("search_agents") => system1_agents_description(),
                 _ => continue,
             };
             tool["description"] = json!(format!("{description}{SYSTEM1_ASK}."));

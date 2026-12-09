@@ -1,4 +1,5 @@
 use super::*;
+use skillvolution_system1::protocol::THRESHOLD;
 
 /// The `enum` of `property` in the input schema of `tool`.
 fn schema_enum(tool: &str, property: &str) -> Vec<String> {
@@ -44,4 +45,20 @@ fn schema_enums_match_the_values_the_server_accepts() {
         schema_enum("publish_agent", "effort"),
         owned(&crate::vault::EFFORTS)
     );
+}
+
+#[test]
+fn the_system1_descriptions_state_the_current_threshold() {
+    let tools = tools(true);
+    for name in ["search_skills", "search_agents"] {
+        let tool = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains(&format!("{THRESHOLD:.3}")), "{name}");
+        assert!(!description.contains("0.700"), "{name}");
+    }
 }

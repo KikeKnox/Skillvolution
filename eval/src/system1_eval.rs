@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use skillvolution_system1::{
     cache::{ITEM_TEXT_VERSION, VectorCache},
-    calibration::{self, Calibration},
+    calibration::{self, BM25_NOT_SENT, Calibration},
     daemon::ItemScorer,
     engine::ModelScorer,
     features::{Feature, Head, ItemSignals, feature_rows},
@@ -190,25 +190,34 @@ impl Similarity for GraniteGte {
 /// Fits the heads on the non-disputed queries of `data_dir`'s calibration set, over the
 /// texts of `variant`: the skills head over `features`, the agents head over `[Cos]`.
 /// `chunk_similarities` gives the cosine of each query chunk for each text, as for
-/// `variants::signals`.
+/// `variants::signals`. Queries whose gold has an unseen item are left out, as in the
+/// cross-validation; their number comes back with the calibration. `bm25_rel` is refused:
+/// the daemon is never sent BM25, so the served head could not use it.
 pub fn fit(
     data_dir: &Path,
     variant: TextVariant,
     features: &[Feature],
     chunk_similarities: impl Fn(&str, &[String]) -> Result<Vec<Vec<f32>>>,
-) -> Result<Calibration> {
+) -> Result<(Calibration, usize)> {
+    if features.contains(&Feature::Bm25Rel) {
+        bail!("--features bm25_rel: {BM25_NOT_SENT}");
+    }
     let ctx = CvData::load(data_dir)?;
+    let unseen = load_unseen(&data_dir.join("split.json"))?;
     let signals = variants::signals(variant, &ctx.items, &ctx.queries, chunk_similarities)?;
-    let pools: Vec<(&[String], &[ItemSignals])> = ctx
-        .queries
-        .iter()
-        .zip(&signals)
-        .filter_map(|(query, pool)| {
-            let gold = ctx.gold.get(&query.qid)?.gold.as_deref()?;
-            Some((gold, pool.as_slice()))
-        })
-        .collect();
-    fit_calibration(&ctx.items, &pools, features)
+    let mut skipped = 0;
+    let mut pools: Vec<(&[String], &[ItemSignals])> = Vec::new();
+    for (query, pool) in ctx.queries.iter().zip(&signals) {
+        let Some(gold) = ctx.gold.get(&query.qid).and_then(|e| e.gold.as_deref()) else {
+            continue;
+        };
+        if gold.iter().any(|id| unseen.contains(id)) {
+            skipped += 1;
+            continue;
+        }
+        pools.push((gold, pool.as_slice()));
+    }
+    Ok((fit_calibration(&ctx.items, &pools, features)?, skipped))
 }
 
 /// The calibration fitted on `pools`: for each query, its gold ids and the signals of every

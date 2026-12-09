@@ -176,10 +176,9 @@ impl Client {
         Ok(true)
     }
 
-    /// Scores `items` against `query` with the head of `kind`: `(id, score)` in the order of
-    /// `items`. Each item comes
-    /// with its text, which is sent only if the daemon does not have it yet. `timeout` covers
-    /// the whole call. `None` when the daemon answered but cannot score now (its model is not
+    /// Scores `items` against `query` with the head of `kind`: one `(id, score)` per distinct
+    /// id, in order of first appearance among the refs. Each item comes with its text, which
+    /// is sent only if the daemon does not have it yet. `timeout` covers the whole call. `None` when the daemon answered but cannot score now (its model is not
     /// loaded, or other texts are still being embedded): the connection stays usable.
     pub fn score(
         &mut self,

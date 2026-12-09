@@ -7,6 +7,7 @@ use skillvolution_eval::{
 };
 use skillvolution_system1::{
     calibration::Calibration, features::Feature, fetch::MODEL, paths::system1_dir,
+    protocol::THRESHOLD,
 };
 use std::path::PathBuf;
 
@@ -120,13 +121,18 @@ fn main() -> Result<()> {
             let model_dir = model_dir_or_default(model_dir)?;
             if fit {
                 let granite = Granite::load(&model_dir)?;
-                let calibration = system1_eval::fit(&data_dir, variant, &features, |q, t| {
-                    granite.chunk_similarities(q, t)
-                })?;
+                let (calibration, skipped) =
+                    system1_eval::fit(&data_dir, variant, &features, |q, t| {
+                        granite.chunk_similarities(q, t)
+                    })?;
+                println!("skipped {skipped} queries whose gold has an unseen item");
                 println!("skills: {}", system1_eval::describe(&calibration.skills));
                 println!("agents: {}", system1_eval::describe(&calibration.agents));
                 system1_eval::write_calibration(&calibration_out, &calibration)?;
                 println!("written to {}", calibration_out.display());
+                println!(
+                    "THRESHOLD is protocol::THRESHOLD = {THRESHOLD:.3}; update it if the CV chose another"
+                );
             } else {
                 let sim: Box<dyn Similarity> = match (config.as_str(), reranker_dir) {
                     ("b", Some(reranker_dir)) => {
