@@ -27,9 +27,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_embedded_parameters_parse_and_map_zero_to_one_half() {
+    fn the_embedded_parameters_parse_and_rise_with_similarity() {
         let calibration = Calibration::embedded().unwrap();
+        let (low, high) = (calibration.p(0.1), calibration.p(0.95));
+        assert!((0.0..=1.0).contains(&low) && (0.0..=1.0).contains(&high));
+        assert!(high > low);
+    }
+
+    #[test]
+    fn a_sigmoid_with_no_bias_maps_zero_to_one_half() {
+        let calibration = Calibration { a: 1.0, b: 0.0 };
         assert!((calibration.p(0.0) - 0.5).abs() < 1e-6);
-        assert!(calibration.p(0.9) > calibration.p(0.1));
     }
 }
