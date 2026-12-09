@@ -121,17 +121,20 @@ impl ItemScorer for FakeScorer {
         }
         let texts = self.texts.lock().unwrap();
         let query = words(query);
-        items
-            .iter()
-            .map(|item| {
-                let Some(text) = texts.get(&item.hash) else {
-                    bail!("no text for {}", item.id);
-                };
-                let text = words(text);
-                let found = query.iter().filter(|word| text.contains(word)).count();
-                Ok((item.id.clone(), found as f32 / query.len().max(1) as f32))
-            })
-            .collect()
+        let mut scores: Vec<(String, f32)> = Vec::new();
+        for item in items {
+            let Some(text) = texts.get(&item.hash) else {
+                bail!("no text for {}", item.id);
+            };
+            let text = words(text);
+            let found = query.iter().filter(|word| text.contains(word)).count();
+            let score = found as f32 / query.len().max(1) as f32;
+            match scores.iter_mut().find(|(id, _)| *id == item.id) {
+                Some((_, best)) => *best = best.max(score),
+                None => scores.push((item.id.clone(), score)),
+            }
+        }
+        Ok(scores)
     }
 }
 

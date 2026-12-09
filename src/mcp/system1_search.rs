@@ -11,7 +11,7 @@ use crate::vault::{Event, SkillMetadata, SkillView, search_query_for_event};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use skillvolution_system1::protocol::{ItemRef, Kind, THRESHOLD, item_text, shown_score};
+use skillvolution_system1::protocol::{ItemRef, Kind, THRESHOLD, item_texts, shown_score};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -192,8 +192,8 @@ impl Server {
         Ok(best)
     }
 
-    /// What the daemon scores for each of `entries`: its text and the hash of that text. An
-    /// entry that can no longer be read (deprecated since the listing) is left out.
+    /// What the daemon scores for each of `entries`: each of its texts and the hash of that
+    /// text. An entry that can no longer be read (deprecated since the listing) is left out.
     fn items_of<'a>(
         &self,
         entries: impl Iterator<Item = &'a SkillMetadata>,
@@ -204,8 +204,9 @@ impl Server {
                     .vault
                     .get(&entry.id, Some(entry.version), self.project.as_deref())
                     .ok()?;
-                Some(item_of(&view))
+                Some(item_refs(&view))
             })
+            .flatten()
             .collect()
     }
 
@@ -267,16 +268,20 @@ impl Server {
     }
 }
 
-/// The reference and the scored text of an item. The hash is the text's, so an edited item
-/// is scored again.
-fn item_of(view: &SkillView) -> (ItemRef, String) {
-    let text = item_text(&view.description, &view.tags, &view.content);
-    let reference = ItemRef {
-        id: view.id.clone(),
-        version: view.version,
-        hash: format!("{:x}", Sha256::digest(text.as_bytes())),
-    };
-    (reference, text)
+/// One reference and text per text System 1 scores for an item, all with the item's id. The
+/// hash is the text's, so an edited item is scored again.
+fn item_refs(view: &SkillView) -> Vec<(ItemRef, String)> {
+    item_texts(&view.description, &view.tags, &view.content)
+        .into_iter()
+        .map(|text| {
+            let reference = ItemRef {
+                id: view.id.clone(),
+                version: view.version,
+                hash: format!("{:x}", Sha256::digest(text.as_bytes())),
+            };
+            (reference, text)
+        })
+        .collect()
 }
 
 fn check_long_query(query: &str) -> Result<()> {

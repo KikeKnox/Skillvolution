@@ -22,7 +22,7 @@ fn hf_snapshot() -> PathBuf {
 }
 
 fn item(id: &str, text: &str) -> (ItemRef, ItemText) {
-    let hash = format!("hash-{id}");
+    let hash = format!("hash-{id}-{text}");
     let item = ItemRef {
         id: id.into(),
         version: 1,
@@ -92,6 +92,33 @@ fn the_duckdb_query_scores_its_skill_above_an_unrelated_one() {
     assert_eq!(scores[0].0, "duckdb");
     assert!(scores[0].1 > scores[1].1, "{scores:?}");
     assert!(scores.iter().all(|(_, p)| (0.0..=1.0).contains(p)));
+}
+
+#[test]
+#[ignore = "needs the granite model in the Hugging Face cache"]
+fn an_item_sent_as_two_texts_gets_one_score_that_follows_its_better_text() {
+    let home = TempDir::new().unwrap();
+    let models = home.path().join("models");
+    let dir = fetch(&MODEL, &models, Some(&hf_snapshot())).unwrap();
+    let cache =
+        VectorCache::open(&home.path().join("cache"), &MODEL.id(), ITEM_TEXT_VERSION).unwrap();
+    let scorer = ModelScorer::start(&MODEL, dir, cache).unwrap();
+    wait_until_ready(&scorer);
+    let (head, head_text) = item("both", "Bake sourdough bread at home. cooking, bread");
+    let (body, body_text) = item("both", "Query CSV and Parquet files with DuckDB SQL");
+    let (other, other_text) = item("other", "Bake sourdough bread at home. cooking, bread");
+    let refs = [head.clone(), other, body.clone()];
+    scorer.add_texts(vec![head_text, other_text, body_text]);
+
+    let query = "Run SQL over a large parquet file to summarize sales";
+    let scores = scorer.score(query, &refs, Kind::Skill).unwrap();
+    assert_eq!(scores.len(), 2, "{scores:?}");
+    assert_eq!(
+        (scores[0].0.as_str(), scores[1].0.as_str()),
+        ("both", "other")
+    );
+    // "both" has a text about the query, "other" only the unrelated one.
+    assert!(scores[0].1 > scores[1].1, "{scores:?}");
 }
 
 #[test]

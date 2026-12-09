@@ -8,15 +8,16 @@
 use serde::{Deserialize, Serialize};
 
 /// The lowest score, as `shown_score` gives it, that counts as a match.
-pub const THRESHOLD: f64 = 0.700;
-/// How much of an item's body is scored with its description and tags.
+pub const THRESHOLD: f64 = 0.350;
+/// How much of an item's body is scored.
 pub const BODY_CHARS: usize = 2000;
 
-/// The text System 1 scores for an item: its description, its tags, and the start of its
-/// body. Changing it calls for a new `cache::ITEM_TEXT_VERSION`.
-pub fn item_text(description: &str, tags: &[String], body: &str) -> String {
+/// The texts System 1 scores for an item: its description with its tags, and the start of its
+/// body. The item scores as the best of them. Changing them calls for a new
+/// `cache::ITEM_TEXT_VERSION`.
+pub fn item_texts(description: &str, tags: &[String], body: &str) -> Vec<String> {
     let body: String = body.chars().take(BODY_CHARS).collect();
-    format!("{description}\n{}\n{body}", tags.join(" "))
+    vec![format!("{description}\n{}", tags.join(" ")), body]
 }
 
 /// A score as the search tools show it and compare it to `THRESHOLD`: rounded to 3 decimals.
@@ -73,7 +74,8 @@ pub enum Response {
         version: String,
         ready: bool,
     },
-    /// `(id, score)` in the order of the request's items.
+    /// `(id, score)` for each distinct id among the request's items, in the order each id first
+    /// appears: an item sent as several texts gets one score.
     Scores {
         scores: Vec<(String, f32)>,
     },
@@ -92,12 +94,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_item_text_is_description_tags_and_the_start_of_the_body() {
+    fn an_item_is_scored_as_its_description_with_tags_and_the_start_of_its_body() {
         let body = "é".repeat(BODY_CHARS + 5);
-        let text = item_text("Partition data", &["duckdb".into(), "etl".into()], &body);
+        let texts = item_texts("Partition data", &["duckdb".into(), "etl".into()], &body);
         assert_eq!(
-            text,
-            format!("Partition data\nduckdb etl\n{}", "é".repeat(BODY_CHARS))
+            texts,
+            [
+                "Partition data\nduckdb etl".to_owned(),
+                "é".repeat(BODY_CHARS)
+            ]
         );
     }
 
@@ -125,7 +130,7 @@ mod tests {
     #[test]
     fn a_score_is_compared_to_the_threshold_as_shown() {
         assert_eq!(shown_score(0.6995), 0.7);
-        assert!(shown_score(0.6995) >= THRESHOLD);
-        assert!(shown_score(0.6994) < THRESHOLD);
+        assert!(shown_score(0.3496) >= THRESHOLD);
+        assert!(shown_score(0.3494) < THRESHOLD);
     }
 }

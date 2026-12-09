@@ -55,7 +55,7 @@ impl Calibration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::Feature;
+    use crate::features::{Feature, ItemSignals};
 
     #[test]
     fn a_cos_only_head_matches_the_v1_formula() {
@@ -93,10 +93,13 @@ mod tests {
     fn the_embedded_v2_parses_and_rises_with_similarity() {
         let calibration = Calibration::embedded().unwrap();
         for kind in [Kind::Skill, Kind::Agent] {
-            let head = calibration.head(kind);
-            let (low, high) = (head.p(&[0.1]), head.p(&[0.95]));
-            assert!((0.0..=1.0).contains(&low) && (0.0..=1.0).contains(&high));
-            assert!(high > low);
+            let pool = [0.1, 0.95].map(|cos| ItemSignals {
+                chunk_cos: vec![cos],
+                bm25: 0.0,
+            });
+            let p = calibration.head(kind).scores(&pool);
+            assert!(p.iter().all(|p| (0.0..=1.0).contains(p)));
+            assert!(p[1] > p[0]);
         }
     }
 }

@@ -5,7 +5,7 @@ use anyhow::Result;
 use skillvolution_system1::{
     bm25::bm25_scores,
     features::ItemSignals,
-    protocol::{BODY_CHARS, item_text},
+    protocol::{BODY_CHARS, item_texts},
 };
 
 /// How much of the body `T3` scores.
@@ -13,11 +13,11 @@ const SHORT_BODY_CHARS: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum TextVariant {
-    /// `item_text` as the daemon scores it today.
+    /// Description, tags and body in one text.
     T0,
     /// Description and tags, no body.
     T1,
-    /// Two texts: `T1`'s, and the first `BODY_CHARS` of the body.
+    /// Two texts, as the daemon scores them: `T1`'s, and the first `BODY_CHARS` of the body.
     T2,
     /// As `T0`, with `SHORT_BODY_CHARS` of body.
     T3,
@@ -28,9 +28,9 @@ pub fn texts(variant: TextVariant, item: &Item) -> Vec<String> {
     let head = format!("{}\n{}", item.description, item.tags.join(" "));
     let body = |chars: usize| -> String { item.content.chars().take(chars).collect() };
     match variant {
-        TextVariant::T0 => vec![item_text(&item.description, &item.tags, &item.content)],
+        TextVariant::T0 => vec![format!("{head}\n{}", body(BODY_CHARS))],
         TextVariant::T1 => vec![head],
-        TextVariant::T2 => vec![head, body(BODY_CHARS)],
+        TextVariant::T2 => item_texts(&item.description, &item.tags, &item.content),
         TextVariant::T3 => vec![format!("{head}\n{}", body(SHORT_BODY_CHARS))],
     }
 }

@@ -1,1 +1,1 @@
-{"version":2,"fitted":true,"skills":{"features":["cos"],"weights":[72.50883781610882],"bias":-62.41252623281027},"agents":{"features":["cos"],"weights":[72.50883781610882],"bias":-62.41252623281027}}
+{"version":2,"fitted":true,"skills":{"features":["cos","gap_best"],"weights":[50.36490807354412,46.26668438249743],"bias":-43.454431491867},"agents":{"features":["cos"],"weights":[76.3757874183797],"bias":-66.15203387396458}}

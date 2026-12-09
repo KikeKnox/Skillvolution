@@ -28,7 +28,9 @@ pub trait ItemScorer: Send + Sync {
     /// The hashes among `items` whose text the scorer does not have yet.
     fn missing(&self, items: &[ItemRef]) -> Vec<String>;
     fn add_texts(&self, texts: Vec<ItemText>);
-    /// `(id, score)` for each item, in order, from the head of `kind`.
+    /// `(id, score)` for each distinct item id, in order of first appearance, from the head of
+    /// `kind`. An item may come as several refs with the same id, one per text: it scores as
+    /// the best of them.
     fn score(&self, query: &str, items: &[ItemRef], kind: Kind) -> Result<Vec<(String, f32)>>;
 }
 

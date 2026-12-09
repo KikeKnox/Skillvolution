@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -104,19 +105,19 @@ impl ItemScorer for ModelScorer {
     }
 
     fn score(&self, query: &str, items: &[ItemRef], kind: Kind) -> Result<Vec<(String, f32)>> {
-        let (ids, signals): (Vec<String>, Vec<ItemSignals>) = self
-            .chunk_scores(query, items)?
-            .into_iter()
-            .map(|(id, chunk_cos)| {
-                (
-                    id,
-                    ItemSignals {
-                        chunk_cos,
-                        bm25: 0.0,
-                    },
-                )
-            })
-            .unzip();
+        let (ids, signals): (Vec<String>, Vec<ItemSignals>) =
+            best_per_item(self.chunk_scores(query, items)?)
+                .into_iter()
+                .map(|(id, chunk_cos)| {
+                    (
+                        id,
+                        ItemSignals {
+                            chunk_cos,
+                            bm25: 0.0,
+                        },
+                    )
+                })
+                .unzip();
         let probabilities = self.calibration.head(kind).scores(&signals);
         Ok(ids.into_iter().zip(probabilities).collect())
     }
@@ -154,7 +155,50 @@ impl ModelScorer {
     }
 }
 
+/// One entry per id, in order of first appearance, with the best cosine of each query chunk
+/// over the texts of that id.
+fn best_per_item(per_text: Vec<(String, Vec<f32>)>) -> Vec<(String, Vec<f32>)> {
+    let mut best: Vec<(String, Vec<f32>)> = Vec::new();
+    let mut position: HashMap<String, usize> = HashMap::new();
+    for (id, cosines) in per_text {
+        match position.get(&id) {
+            Some(&at) => {
+                for (kept, new) in best[at].1.iter_mut().zip(cosines) {
+                    *kept = kept.max(new);
+                }
+            }
+            None => {
+                position.insert(id.clone(), best.len());
+                best.push((id, cosines));
+            }
+        }
+    }
+    best
+}
+
 /// The cosine similarity of two unit vectors.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_sent_as_two_texts_scores_its_chunkwise_max() {
+        let per_text = vec![
+            ("a".to_owned(), vec![0.2, 0.9]),
+            ("b".to_owned(), vec![0.4, 0.4]),
+            ("a".to_owned(), vec![0.5, 0.1]),
+        ];
+        // One entry per id, in order of first appearance.
+        assert_eq!(
+            best_per_item(per_text),
+            [
+                ("a".to_owned(), vec![0.5, 0.9]),
+                ("b".to_owned(), vec![0.4, 0.4])
+            ]
+        );
+    }
 }

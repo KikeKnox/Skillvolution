@@ -3,7 +3,7 @@ use skillvolution_eval::{
     items::Item,
     variants::{TextVariant, signals, texts},
 };
-use skillvolution_system1::protocol::{BODY_CHARS, item_text};
+use skillvolution_system1::protocol::{BODY_CHARS, item_texts};
 
 fn item(id: &str, description: &str, content: &str) -> Item {
     Item {
@@ -25,9 +25,13 @@ fn the_variants_are_head_body_combinations() {
     let head = "Tune healthchecks\ndocker compose".to_owned();
     assert_eq!(
         texts(TextVariant::T0, &item),
-        [item_text(&item.description, &item.tags, &item.content)]
+        [format!("{head}\n{}", "é".repeat(BODY_CHARS))]
     );
     assert_eq!(texts(TextVariant::T1, &item), std::slice::from_ref(&head));
+    assert_eq!(
+        texts(TextVariant::T2, &item),
+        item_texts(&item.description, &item.tags, &item.content)
+    );
     assert_eq!(
         texts(TextVariant::T2, &item),
         [head.clone(), "é".repeat(BODY_CHARS)]
