@@ -53,6 +53,9 @@ enum Cli {
         /// Where `--fit` writes the parameters (config a only).
         #[arg(long, default_value = "system1/calibration.json")]
         calibration_out: PathBuf,
+        /// Report what each of these thresholds would give instead (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        sweep: Vec<f64>,
     },
 }
 
@@ -83,6 +86,7 @@ fn main() -> Result<()> {
             model_dir,
             reranker_dir,
             calibration_out,
+            sweep,
         } => {
             if fit && set != "calibration" {
                 bail!("--fit needs --set calibration");
@@ -109,10 +113,12 @@ fn main() -> Result<()> {
                 } else {
                     system1_eval::fit(&data_dir, sim.as_ref())?
                 };
-                print!(
-                    "{}",
+                let report = if sweep.is_empty() {
                     system1_eval::evaluate(&data_dir, &set, sim.as_ref(), calibration)?
-                );
+                } else {
+                    system1_eval::sweep(&data_dir, &set, sim.as_ref(), calibration, &sweep)?
+                };
+                print!("{report}");
             }
         }
     }

@@ -219,7 +219,7 @@ pub fn evaluate(
     let unseen = load_unseen(&data_dir.join("split.json"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
     let raw = data.raw_scores(sim, &queries)?;
-    let preds = data.suggestions(&queries, &raw, calibration);
+    let preds = data.suggestions(&queries, &raw, calibration, THRESHOLD);
     let system = report(&data.gold, &preds, &queries, &unseen);
 
     let lexical = baseline::predict(data_dir, set)?;
@@ -265,6 +265,41 @@ pub fn evaluate(
     ))
 }
 
+/// What `set` would give at each of `thresholds` instead of `THRESHOLD`: report-only, to
+/// show what the threshold trades. Scores the set once.
+pub fn sweep(
+    data_dir: &Path,
+    set: &str,
+    sim: &dyn Similarity,
+    calibration: Calibration,
+    thresholds: &[f64],
+) -> Result<String> {
+    let data = Data::load(data_dir)?;
+    let unseen = load_unseen(&data_dir.join("split.json"))?;
+    let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
+    let raw = data.raw_scores(sim, &queries)?;
+    let mut out = format!(
+        "## Threshold sweep ({set})\n\n\
+         | Threshold | Exact seen | Exact unseen | Recall@3 seen | Recall@3 unseen | FP | FP es | Exact all |\n\
+         |---|---|---|---|---|---|---|---|\n"
+    );
+    for &threshold in thresholds {
+        let preds = data.suggestions(&queries, &raw, calibration, threshold);
+        let r = report(&data.gold, &preds, &queries, &unseen);
+        out.push_str(&format!(
+            "| {threshold:.3} | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % |\n",
+            r.seen.exact * 100.0,
+            r.unseen.exact * 100.0,
+            r.seen.recall * 100.0,
+            r.unseen.recall * 100.0,
+            r.negatives.fp_rate * 100.0,
+            r.negatives.fp_rate_es * 100.0,
+            r.exact_all * 100.0,
+        ));
+    }
+    Ok(out)
+}
+
 /// The items to score, with the gold, loaded from `data_dir`.
 struct Data {
     items: Vec<Item>,
@@ -300,6 +335,7 @@ impl Data {
         queries: &[Query],
         raw: &[Vec<f32>],
         calibration: Calibration,
+        threshold: f64,
     ) -> Vec<Prediction> {
         queries
             .iter()
@@ -310,7 +346,7 @@ impl Data {
                     .iter()
                     .zip(scores)
                     .map(|(item, &x)| (item.id.as_str(), calibration.p(x)))
-                    .filter(|&(_, p)| shown_score(p) >= THRESHOLD)
+                    .filter(|&(_, p)| shown_score(p) >= threshold)
                     .collect();
                 hits.sort_by(|x, y| y.1.total_cmp(&x.1));
                 Prediction {
