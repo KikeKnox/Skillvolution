@@ -102,9 +102,12 @@ fn main() -> Result<()> {
             };
             if fit {
                 let calibration = system1_eval::fit(&data_dir, sim.as_ref())?;
-                println!("a = {}, b = {}", calibration.a, calibration.b);
+                println!(
+                    "a = {}, b = {}",
+                    calibration.skills.weights[0], calibration.skills.bias
+                );
                 if config == "a" {
-                    system1_eval::write_calibration(&calibration_out, calibration)?;
+                    system1_eval::write_calibration(&calibration_out, &calibration)?;
                     println!("written to {}", calibration_out.display());
                 }
             } else {
@@ -114,9 +117,9 @@ fn main() -> Result<()> {
                     system1_eval::fit(&data_dir, sim.as_ref())?
                 };
                 let report = if sweep.is_empty() {
-                    system1_eval::evaluate(&data_dir, &set, sim.as_ref(), calibration)?
+                    system1_eval::evaluate(&data_dir, &set, sim.as_ref(), &calibration)?
                 } else {
-                    system1_eval::sweep(&data_dir, &set, sim.as_ref(), calibration, &sweep)?
+                    system1_eval::sweep(&data_dir, &set, sim.as_ref(), &calibration, &sweep)?
                 };
                 print!("{report}");
             }

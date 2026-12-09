@@ -3,7 +3,12 @@ use sha2::{Digest, Sha256};
 use skillvolution_eval::system1_eval::{
     Granite, Similarity, evaluate, fit, fit_logistic, write_calibration,
 };
-use skillvolution_system1::{calibration::Calibration, fetch::MODEL, paths::system1_dir};
+use skillvolution_system1::{
+    calibration::Calibration,
+    features::{Feature, Head},
+    fetch::MODEL,
+    paths::system1_dir,
+};
 use std::{fs, path::Path};
 
 /// The share of the query's long words that appear in the item text: no model needed.
@@ -152,21 +157,38 @@ fn the_logistic_fit_refuses_no_samples() {
 fn fit_writes_parameters_the_embedded_format_reads() {
     let dir = data_dir();
     let calibration = fit(dir.path(), &WordOverlap).unwrap();
-    assert!(calibration.a > 0.0, "{calibration:?}");
+    assert!(calibration.skills.weights[0] > 0.0, "{calibration:?}");
 
     let out = dir.path().join("calibration.json");
-    write_calibration(&out, calibration).unwrap();
+    write_calibration(&out, &calibration).unwrap();
     let saved: Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
     assert_eq!(saved["fitted"], true);
-    assert_eq!(saved["a"], calibration.a);
-    assert_eq!(saved["b"], calibration.b);
+    assert_eq!(saved["version"], 2);
+    for kind in ["skills", "agents"] {
+        assert_eq!(saved[kind]["features"], json!(["cos"]));
+        assert_eq!(
+            saved[kind]["weights"],
+            json!([calibration.skills.weights[0]])
+        );
+        assert_eq!(saved[kind]["bias"], calibration.skills.bias);
+    }
 }
 
 #[test]
 fn evaluate_reports_system1_the_baseline_and_the_criteria() {
     let dir = data_dir();
-    let calibration = Calibration { a: 10.0, b: -5.0 };
-    let report = evaluate(dir.path(), "test", &WordOverlap, calibration).unwrap();
+    let head = Head {
+        features: vec![Feature::Cos],
+        weights: vec![10.0],
+        bias: -5.0,
+    };
+    let calibration = Calibration {
+        version: 2,
+        fitted: true,
+        skills: head.clone(),
+        agents: head,
+    };
+    let report = evaluate(dir.path(), "test", &WordOverlap, &calibration).unwrap();
     assert!(report.contains("## System 1 (test"), "{report}");
     assert!(report.contains("| Queries | 1 | 1 | 1 |"), "{report}");
     assert!(report.contains("Best lexical baseline"), "{report}");

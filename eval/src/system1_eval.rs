@@ -14,6 +14,7 @@ use skillvolution_system1::{
     calibration::Calibration,
     daemon::ItemScorer,
     engine::ModelScorer,
+    features::{Feature, Head},
     fetch::MODEL,
     model::{Scorer, gte_reranker::GteReranker},
     protocol::{ItemRef, ItemText, THRESHOLD, item_text, shown_score},
@@ -137,12 +138,22 @@ pub fn fit(data_dir: &Path, sim: &dyn Similarity) -> Result<Calibration> {
         samples.extend(pairs.map(|(item, &x)| (f64::from(x), gold_ids.contains(&item.id))));
     }
     let (a, b) = fit_logistic(&samples)?;
-    Ok(Calibration { a, b })
+    let head = Head {
+        features: vec![Feature::Cos],
+        weights: vec![a],
+        bias: b,
+    };
+    Ok(Calibration {
+        version: 2,
+        fitted: true,
+        skills: head.clone(),
+        agents: head,
+    })
 }
 
 /// Writes the fitted parameters where `Calibration::embedded` reads them.
-pub fn write_calibration(path: &Path, calibration: Calibration) -> Result<()> {
-    let json = serde_json::json!({"a": calibration.a, "b": calibration.b, "fitted": true});
+pub fn write_calibration(path: &Path, calibration: &Calibration) -> Result<()> {
+    let json = serde_json::to_string(calibration)?;
     fs::write(path, format!("{json}\n")).with_context(|| format!("write {}", path.display()))
 }
 
@@ -213,13 +224,13 @@ pub fn evaluate(
     data_dir: &Path,
     set: &str,
     sim: &dyn Similarity,
-    calibration: Calibration,
+    calibration: &Calibration,
 ) -> Result<String> {
     let data = Data::load(data_dir)?;
     let unseen = load_unseen(&data_dir.join("split.json"))?;
     let queries = load_queries(&data_dir.join(format!("{set}.v1.jsonl")))?;
     let raw = data.raw_scores(sim, &queries)?;
-    let preds = data.suggestions(&queries, &raw, calibration, THRESHOLD);
+    let preds = data.suggestions(&queries, &raw, &calibration.skills, THRESHOLD);
     let system = report(&data.gold, &preds, &queries, &unseen);
 
     let lexical = baseline::predict(data_dir, set)?;
@@ -250,8 +261,8 @@ pub fn evaluate(
          - Unseen exact set, System 1 minus {name}: {gain_points:+.1} points; paired 95 % interval {:+.1} to {:+.1}. \
          Needs at least +{REQUIRED_GAIN_POINTS:.0} with the interval above 0: {}.\n\
          - False positives on negatives (all {:.1} %, es {:.1} %) at most the baseline's (all {:.1} %, es {:.1} %): {}.\n",
-        calibration.a,
-        calibration.b,
+        calibration.skills.weights[0],
+        calibration.skills.bias,
         system.to_markdown(),
         best.to_markdown(),
         gain.low * 100.0,
@@ -271,7 +282,7 @@ pub fn sweep(
     data_dir: &Path,
     set: &str,
     sim: &dyn Similarity,
-    calibration: Calibration,
+    calibration: &Calibration,
     thresholds: &[f64],
 ) -> Result<String> {
     let data = Data::load(data_dir)?;
@@ -284,7 +295,7 @@ pub fn sweep(
          |---|---|---|---|---|---|---|---|\n"
     );
     for &threshold in thresholds {
-        let preds = data.suggestions(&queries, &raw, calibration, threshold);
+        let preds = data.suggestions(&queries, &raw, &calibration.skills, threshold);
         let r = report(&data.gold, &preds, &queries, &unseen);
         out.push_str(&format!(
             "| {threshold:.3} | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % | {:.1} % |\n",
@@ -334,7 +345,7 @@ impl Data {
         &self,
         queries: &[Query],
         raw: &[Vec<f32>],
-        calibration: Calibration,
+        head: &Head,
         threshold: f64,
     ) -> Vec<Prediction> {
         queries
@@ -345,7 +356,7 @@ impl Data {
                     .items
                     .iter()
                     .zip(scores)
-                    .map(|(item, &x)| (item.id.as_str(), calibration.p(x)))
+                    .map(|(item, &x)| (item.id.as_str(), head.p(&[f64::from(x)])))
                     .filter(|&(_, p)| shown_score(p) >= threshold)
                     .collect();
                 hits.sort_by(|x, y| y.1.total_cmp(&x.1));

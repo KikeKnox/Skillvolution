@@ -1,1 +1,1 @@
-{"a":72.50883781610882,"b":-62.41252623281027,"fitted":true}
+{"version":2,"fitted":true,"skills":{"features":["cos"],"weights":[72.50883781610882],"bias":-62.41252623281027},"agents":{"features":["cos"],"weights":[72.50883781610882],"bias":-62.41252623281027}}

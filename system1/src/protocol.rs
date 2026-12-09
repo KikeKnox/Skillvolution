@@ -24,6 +24,14 @@ pub fn shown_score(score: f32) -> f64 {
     (f64::from(score) * 1000.0).round() / 1000.0
 }
 
+/// What kind of item a request is about; each kind has its own calibration head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Skill,
+    Agent,
+}
+
 /// An item to score, named by its content hash so the daemon can cache its text and vectors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemRef {

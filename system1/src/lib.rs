@@ -11,6 +11,8 @@ pub mod daemon;
 #[cfg(feature = "engine")]
 pub mod engine;
 #[cfg(feature = "engine")]
+pub mod features;
+#[cfg(feature = "engine")]
 pub mod fetch;
 #[cfg(feature = "engine")]
 pub mod model;

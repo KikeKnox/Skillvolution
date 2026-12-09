@@ -1,42 +1,64 @@
-//! Turns a cosine similarity into a probability that the item is useful. The parameters are
-//! fitted offline and live in `calibration.json`; until then they are the identity sigmoid.
+//! Turns an item's features into a probability that it is useful. The heads are fitted
+//! offline and live in `calibration.json`, one per kind of item.
 
-use anyhow::Result;
-use serde::Deserialize;
+use crate::{features::Head, protocol::Kind};
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+const VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Calibration {
-    pub a: f64,
-    pub b: f64,
+    pub version: u32,
+    pub fitted: bool,
+    pub skills: Head,
+    pub agents: Head,
 }
 
 impl Calibration {
     pub fn embedded() -> Result<Self> {
-        Ok(serde_json::from_str(include_str!("../calibration.json"))?)
+        let calibration: Self = serde_json::from_str(include_str!("../calibration.json"))?;
+        if calibration.version != VERSION {
+            bail!(
+                "calibration.json is version {}, expected {VERSION}",
+                calibration.version
+            );
+        }
+        Ok(calibration)
     }
 
-    /// `sigmoid(a * similarity + b)`.
-    pub fn p(&self, similarity: f32) -> f32 {
-        let z = self.a * f64::from(similarity) + self.b;
-        (1.0 / (1.0 + (-z).exp())) as f32
+    pub fn head(&self, kind: Kind) -> &Head {
+        match kind {
+            Kind::Skill => &self.skills,
+            Kind::Agent => &self.agents,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::Feature;
 
     #[test]
-    fn the_embedded_parameters_parse_and_rise_with_similarity() {
-        let calibration = Calibration::embedded().unwrap();
-        let (low, high) = (calibration.p(0.1), calibration.p(0.95));
-        assert!((0.0..=1.0).contains(&low) && (0.0..=1.0).contains(&high));
-        assert!(high > low);
+    fn a_cos_only_head_matches_the_v1_formula() {
+        let head = Head {
+            features: vec![Feature::Cos],
+            weights: vec![72.509],
+            bias: -62.413,
+        };
+        let expected = 1.0 / (1.0 + (-(72.509_f64 * 0.873 - 62.413)).exp());
+        assert!((f64::from(head.p(&[0.873])) - expected).abs() < 1e-6);
     }
 
     #[test]
-    fn a_sigmoid_with_no_bias_maps_zero_to_one_half() {
-        let calibration = Calibration { a: 1.0, b: 0.0 };
-        assert!((calibration.p(0.0) - 0.5).abs() < 1e-6);
+    fn the_embedded_v2_parses_and_rises_with_similarity() {
+        let calibration = Calibration::embedded().unwrap();
+        for kind in [Kind::Skill, Kind::Agent] {
+            let head = calibration.head(kind);
+            let (low, high) = (head.p(&[0.1]), head.p(&[0.95]));
+            assert!((0.0..=1.0).contains(&low) && (0.0..=1.0).contains(&high));
+            assert!(high > low);
+        }
     }
 }

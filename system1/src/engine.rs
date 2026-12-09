@@ -6,9 +6,10 @@ use crate::{
     calibration::Calibration,
     chunk::chunks,
     daemon::ItemScorer,
+    features::ItemSignals,
     fetch::{ModelPin, verify},
     model::{Embedder, granite::Granite},
-    protocol::{ItemRef, ItemText},
+    protocol::{ItemRef, ItemText, Kind},
 };
 use anyhow::{Result, anyhow, bail};
 use std::{
@@ -103,11 +104,21 @@ impl ItemScorer for ModelScorer {
     }
 
     fn score(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
-        let mut scores = self.raw_scores(query, items)?;
-        for (_, score) in &mut scores {
-            *score = self.calibration.p(*score);
-        }
-        Ok(scores)
+        let (ids, signals): (Vec<String>, Vec<ItemSignals>) = self
+            .chunk_scores(query, items)?
+            .into_iter()
+            .map(|(id, chunk_cos)| {
+                (
+                    id,
+                    ItemSignals {
+                        chunk_cos,
+                        bm25: 0.0,
+                    },
+                )
+            })
+            .unzip();
+        let probabilities = self.calibration.head(Kind::Skill).scores(&signals);
+        Ok(ids.into_iter().zip(probabilities).collect())
     }
 }
 
@@ -115,6 +126,15 @@ impl ModelScorer {
     /// `(id, best cosine over the query's chunks)` for each item, in order: `score` before
     /// the calibration. The evaluation fits the calibration on these.
     pub fn raw_scores(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+        let scores = self.chunk_scores(query, items)?;
+        Ok(scores
+            .into_iter()
+            .map(|(id, chunks)| (id, chunks.into_iter().fold(f32::NEG_INFINITY, f32::max)))
+            .collect())
+    }
+
+    /// `(id, cosine of each chunk of the query)` for each item, in order.
+    pub fn chunk_scores(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, Vec<f32>)>> {
         let model = self.model()?;
         let chunks = chunks(query);
         let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
@@ -127,11 +147,8 @@ impl ModelScorer {
                 let Some(vector) = cache.get(&item.hash) else {
                     bail!("no vector for {}", item.id);
                 };
-                let best = query_vectors
-                    .iter()
-                    .map(|chunk| dot(chunk, vector))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                Ok((item.id.clone(), best))
+                let cosines = query_vectors.iter().map(|chunk| dot(chunk, vector));
+                Ok((item.id.clone(), cosines.collect()))
             })
             .collect()
     }
