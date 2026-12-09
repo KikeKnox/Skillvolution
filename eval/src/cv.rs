@@ -42,9 +42,9 @@ const MAX_FP: f64 = 0.05;
 const STRICTEST: f64 = 0.95;
 /// Least gain, in points of `exact_all`, that justifies a less simple configuration.
 const MIN_GAIN_POINTS: f64 = 1.0;
-/// The drop-half check: most points of `exact_all` lost, and highest ECE.
+/// The drop-half check: most points of `exact_all` lost, and highest full-pool ECE.
 const DROP_HALF_MAX_LOSS_POINTS: f64 = 3.0;
-const DROP_HALF_MAX_ECE: f64 = 0.10;
+const MAX_ECE: f64 = 0.10;
 /// Step C is needed unless the head beats the hook on positives by this many points.
 const STEP_C_GAIN_POINTS: f64 = 12.0;
 
@@ -508,7 +508,7 @@ pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
 
     let chosen = &selection.metrics;
     let loss = (chosen.exact_all - dropped.exact_all) * 100.0;
-    let robust = loss <= DROP_HALF_MAX_LOSS_POINTS && dropped.ece <= DROP_HALF_MAX_ECE;
+    let robust = drop_half_passes(chosen, &dropped);
     let gain = (chosen.exact_pos - chosen.hook_exact_pos) * 100.0;
     let excluded: Vec<String> = ctx
         .folds
@@ -522,8 +522,10 @@ pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
          {TABLE_HEADER}{}\n\n\
          ## Chosen\n\n{TABLE_HEADER}{}\n\n\
          ## Half of the non-gold items dropped\n\n{TABLE_HEADER}{}\n\n\
-         {loss:.1} points of exact all lost, ECE {:.3}: {} (at most {DROP_HALF_MAX_LOSS_POINTS} \
-         points lost and ECE at most {DROP_HALF_MAX_ECE}).\n\n\
+         {loss:.1} points of exact all lost, full-pool ECE {:.3}: {} (at most \
+         {DROP_HALF_MAX_LOSS_POINTS} points lost and full-pool ECE at most {MAX_ECE}). \
+         The drop-half ECE ({:.3}) is informational only: keeping every gold item while \
+         halving the rest raises the share of gold pairs, which inflates it.\n\n\
          ## Step C trigger\n\n\
          Exact on positives minus the hook's on the same queries: {gain:+.1} points. {}\n",
         ctx.folds.count,
@@ -536,14 +538,23 @@ pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
         selection.log.join("\n"),
         row(selection.variant, &selection.features, chosen),
         row(selection.variant, &selection.features, &dropped),
-        dropped.ece,
+        chosen.ece,
         if robust { "passes" } else { "FAILS" },
+        dropped.ece,
         if gain < STEP_C_GAIN_POINTS {
             format!("Under {STEP_C_GAIN_POINTS}: **step C needed**.")
         } else {
             format!("At least {STEP_C_GAIN_POINTS}: step C not needed.")
         },
     ))
+}
+
+/// Whether the chosen configuration survives half of the non-gold items going away: it loses
+/// at most `DROP_HALF_MAX_LOSS_POINTS` of `exact_all` and its full-pool ECE is within
+/// `MAX_ECE`. The drop-half ECE is left out on purpose: the drop oversamples gold pairs.
+fn drop_half_passes(chosen: &CvMetrics, dropped: &CvMetrics) -> bool {
+    let loss = (chosen.exact_all - dropped.exact_all) * 100.0;
+    loss <= DROP_HALF_MAX_LOSS_POINTS && chosen.ece <= MAX_ECE
 }
 
 /// Fisher-Yates driven by splitmix64.
@@ -578,6 +589,35 @@ mod tests {
         assert_eq!(kept.len(), 1 + 10 / 2, "{kept:?}");
         assert!(kept.is_sorted(), "{kept:?}");
         assert_eq!(kept, half_kept("q1", &gold, &items));
+    }
+
+    fn measured(exact_all: f64, ece: f64) -> CvMetrics {
+        CvMetrics {
+            threshold: Some(0.7),
+            exact_all,
+            exact_pos: 0.0,
+            fp: 0.0,
+            ece,
+            hook_exact_pos: 0.0,
+            hook_fp: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_drop_half_check_reads_the_loss_and_the_full_pool_ece() {
+        // A large drop-half ECE alone does not fail it: gold oversampling inflates it.
+        assert!(drop_half_passes(
+            &measured(0.60, 0.05),
+            &measured(0.58, 0.40)
+        ));
+        assert!(!drop_half_passes(
+            &measured(0.60, 0.05),
+            &measured(0.56, 0.05)
+        ));
+        assert!(!drop_half_passes(
+            &measured(0.60, 0.15),
+            &measured(0.60, 0.05)
+        ));
     }
 
     #[test]
