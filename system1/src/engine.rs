@@ -15,10 +15,14 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     thread,
+    time::Duration,
 };
 
 /// Items embedded per forward pass: bounds the padding and the memory of a batch.
 const EMBED_BATCH: usize = 16;
+
+/// How long a daemon without a verified model waits before trying to load it again.
+const LOAD_RETRY: Duration = Duration::from_secs(15);
 
 pub struct ModelScorer {
     /// Set once by the loading thread, only after the model files verified.
@@ -29,16 +33,27 @@ pub struct ModelScorer {
 
 impl ModelScorer {
     /// Returns at once and loads the model in a thread: until it is loaded `ready` is false
-    /// and `score` fails. A missing or unverified model is reported on stderr and stays so.
+    /// and `score` fails. A missing or unverified model is reported on stderr once and
+    /// retried every `LOAD_RETRY`, so a daemon started during a download or before a
+    /// `fetch --from` repair becomes ready without a restart.
     pub fn start(pin: &'static ModelPin, model_dir: PathBuf, cache: VectorCache) -> Result<Self> {
         let model = Arc::new(OnceLock::new());
         let slot = Arc::clone(&model);
         thread::spawn(move || {
-            match verify(pin, &model_dir).and_then(|()| Granite::load(&model_dir)) {
-                Ok(granite) => {
-                    let _ = slot.set(granite);
+            let mut reported = false;
+            loop {
+                match verify(pin, &model_dir).and_then(|()| Granite::load(&model_dir)) {
+                    Ok(granite) => {
+                        let _ = slot.set(granite);
+                        return;
+                    }
+                    Err(err) if !reported => {
+                        eprintln!("System 1 model not available (run `fetch`): {err:#}");
+                        reported = true;
+                    }
+                    Err(_) => {}
                 }
-                Err(err) => eprintln!("System 1 model not available (run `fetch`): {err:#}"),
+                thread::sleep(LOAD_RETRY);
             }
         });
         Ok(Self {

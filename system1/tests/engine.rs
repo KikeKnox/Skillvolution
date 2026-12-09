@@ -121,3 +121,17 @@ fn the_chunks_of_a_query_embedded_in_one_batch_score_as_alone() {
     let best_alone = alone[0].max(alone[1]);
     assert!(batched >= best_alone - 1e-4, "{batched} < {alone:?}");
 }
+
+#[test]
+#[ignore = "needs the granite model in the Hugging Face cache"]
+fn a_scorer_started_before_the_model_is_fetched_becomes_ready_once_it_is() {
+    let home = TempDir::new().unwrap();
+    let cache =
+        VectorCache::open(&home.path().join("cache"), &MODEL.id(), ITEM_TEXT_VERSION).unwrap();
+    let models = home.path().join("models");
+    let scorer = ModelScorer::start(&MODEL, MODEL.dir(&models), cache).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!scorer.ready());
+    fetch(&MODEL, &models, Some(&hf_snapshot())).unwrap();
+    wait_until_ready(&scorer);
+}
