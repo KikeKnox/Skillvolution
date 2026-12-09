@@ -19,6 +19,7 @@ pub enum Feature {
 }
 
 /// What is measured for one item against one request.
+#[derive(Debug, Clone)]
 pub struct ItemSignals {
     pub chunk_cos: Vec<f32>,
     pub bm25: f32,

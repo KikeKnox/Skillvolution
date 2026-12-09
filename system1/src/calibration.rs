@@ -5,7 +5,8 @@ use crate::{features::Head, protocol::Kind};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 2;
+/// The format of `calibration.json` this build reads.
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Calibration {
@@ -17,12 +18,28 @@ pub struct Calibration {
 
 impl Calibration {
     pub fn embedded() -> Result<Self> {
-        let calibration: Self = serde_json::from_str(include_str!("../calibration.json"))?;
+        Self::parse(include_str!("../calibration.json"))
+    }
+
+    fn parse(json: &str) -> Result<Self> {
+        let calibration: Self = serde_json::from_str(json)?;
         if calibration.version != VERSION {
             bail!(
                 "calibration.json is version {}, expected {VERSION}",
                 calibration.version
             );
+        }
+        for (name, head) in [
+            ("skills", &calibration.skills),
+            ("agents", &calibration.agents),
+        ] {
+            if head.weights.len() != head.features.len() {
+                bail!(
+                    "calibration.json: the {name} head has {} weights for {} features",
+                    head.weights.len(),
+                    head.features.len()
+                );
+            }
         }
         Ok(calibration)
     }
@@ -49,6 +66,27 @@ mod tests {
         };
         let expected = 1.0 / (1.0 + (-(72.509_f64 * 0.873 - 62.413)).exp());
         assert!((f64::from(head.p(&[0.873])) - expected).abs() < 1e-6);
+    }
+
+    fn json(version: u32, weights: &str) -> String {
+        format!(
+            r#"{{"version":{version},"fitted":true,
+                "skills":{{"features":["cos"],"weights":{weights},"bias":-1.0}},
+                "agents":{{"features":["cos"],"weights":[1.0],"bias":-1.0}}}}"#
+        )
+    }
+
+    #[test]
+    fn only_the_current_version_is_accepted() {
+        assert!(Calibration::parse(&json(VERSION, "[1.0]")).is_ok());
+        assert!(Calibration::parse(&json(1, "[1.0]")).is_err());
+        assert!(Calibration::parse(&json(VERSION + 1, "[1.0]")).is_err());
+    }
+
+    #[test]
+    fn a_head_needs_one_weight_per_feature() {
+        assert!(Calibration::parse(&json(VERSION, "[]")).is_err());
+        assert!(Calibration::parse(&json(VERSION, "[1.0, 2.0]")).is_err());
     }
 
     #[test]

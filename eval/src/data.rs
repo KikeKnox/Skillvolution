@@ -9,7 +9,7 @@ use std::{
 };
 
 /// One line of `test.v1.jsonl` / `calibration.v1.jsonl`; the other fields are not needed.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Query {
     pub qid: String,
     pub query: String,
@@ -39,13 +39,18 @@ pub fn load_gold(path: &Path) -> Result<Gold> {
     serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
-pub fn load_unseen(path: &Path) -> Result<BTreeSet<String>> {
-    #[derive(Deserialize)]
-    struct SplitFile {
-        unseen: BTreeSet<String>,
-    }
+/// What the evaluation reads of `split.json`: the unseen items and every topic cluster.
+#[derive(Debug, Deserialize)]
+pub struct SplitFile {
+    pub unseen: BTreeSet<String>,
+    pub clusters: Vec<Vec<String>>,
+}
+
+pub fn load_split(path: &Path) -> Result<SplitFile> {
     let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let file: SplitFile =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-    Ok(file.unseen)
+    serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
+}
+
+pub fn load_unseen(path: &Path) -> Result<BTreeSet<String>> {
+    Ok(load_split(path)?.unseen)
 }

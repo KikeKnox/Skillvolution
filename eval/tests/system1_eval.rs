@@ -117,35 +117,61 @@ fn uniform(state: &mut u64) -> f64 {
 fn the_logistic_fit_recovers_known_parameters() {
     let (a, b) = (8.0, -4.0);
     let mut state = 7;
-    let samples: Vec<(f64, bool)> = (0..20_000)
+    let samples: Vec<(Vec<f64>, bool)> = (0..20_000)
         .map(|_| {
             let x = uniform(&mut state);
             let p = 1.0 / (1.0 + (-(a * x + b)).exp());
-            (x, uniform(&mut state) < p)
+            (vec![x], uniform(&mut state) < p)
         })
         .collect();
-    let (fitted_a, fitted_b) = fit_logistic(&samples).unwrap();
+    let (weights, fitted_b) = fit_logistic(&samples).unwrap();
+    let fitted_a = weights[0];
     assert!((fitted_a - a).abs() < 0.5, "a = {fitted_a}");
     assert!((fitted_b - b).abs() < 0.3, "b = {fitted_b}");
 }
 
 #[test]
 fn the_logistic_fit_stays_finite_on_separable_data() {
-    let samples: Vec<(f64, bool)> = (0..100)
+    let samples: Vec<(Vec<f64>, bool)> = (0..100)
         .map(|i| {
             if i % 2 == 0 {
-                (0.1, false)
+                (vec![0.1], false)
             } else {
-                (0.9, true)
+                (vec![0.9], true)
             }
         })
         .collect();
-    let (a, b) = fit_logistic(&samples).unwrap();
+    let (weights, b) = fit_logistic(&samples).unwrap();
+    let a = weights[0];
     assert!(
         a.is_finite() && b.is_finite() && a > 0.0,
         "a = {a}, b = {b}"
     );
     assert!(a < 1000.0, "the ridge penalty keeps a bounded: {a}");
+}
+
+#[test]
+fn fit_logistic_orders_a_separating_feature_and_stays_finite_on_separable_data() {
+    // The first feature separates the labels; the second is noise.
+    let mut state = 11;
+    let samples: Vec<(Vec<f64>, bool)> = (0..400)
+        .map(|i| {
+            let label = i % 2 == 1;
+            let signal = if label { 0.8 } else { 0.2 } + 0.1 * uniform(&mut state);
+            (vec![signal, uniform(&mut state)], label)
+        })
+        .collect();
+    let (weights, bias) = fit_logistic(&samples).unwrap();
+    assert!(
+        weights.iter().all(|w| w.is_finite()) && bias.is_finite(),
+        "{weights:?} {bias}"
+    );
+    assert!(weights[0] > 0.0, "{weights:?}");
+    assert!(weights[0] > 10.0 * weights[1].abs(), "{weights:?}");
+    assert!(
+        weights[0] < 1000.0,
+        "the ridge penalty keeps it bounded: {weights:?}"
+    );
 }
 
 #[test]

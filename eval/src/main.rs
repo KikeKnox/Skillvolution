@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use clap::Parser;
 use skillvolution_eval::{
-    baseline, items, split,
+    baseline, cv, items, split,
     system1_eval::{self, Granite, GraniteGte, Similarity},
 };
 use skillvolution_system1::{calibration::Calibration, fetch::MODEL, paths::system1_dir};
@@ -57,6 +57,17 @@ enum Cli {
         #[arg(long, value_delimiter = ',')]
         sweep: Vec<f64>,
     },
+    /// Cross-validates System 1 configurations on the calibration set, one cluster out.
+    Cv {
+        /// Runs the pre-registered selection of item text and head features.
+        #[arg(long)]
+        select: bool,
+        #[arg(long, default_value = "eval-data")]
+        data_dir: PathBuf,
+        /// A verified granite directory; default `~/.skillvolution/system1/models/<pin>`.
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -91,10 +102,7 @@ fn main() -> Result<()> {
             if fit && set != "calibration" {
                 bail!("--fit needs --set calibration");
             }
-            let model_dir = match model_dir {
-                Some(dir) => dir,
-                None => MODEL.dir(&system1_dir()?.join("models")),
-            };
+            let model_dir = model_dir_or_default(model_dir)?;
             let sim: Box<dyn Similarity> = match (config.as_str(), reranker_dir) {
                 ("b", Some(reranker_dir)) => Box::new(GraniteGte::load(&model_dir, &reranker_dir)?),
                 ("b", None) => bail!("--config b needs --reranker-dir"),
@@ -102,10 +110,7 @@ fn main() -> Result<()> {
             };
             if fit {
                 let calibration = system1_eval::fit(&data_dir, sim.as_ref())?;
-                println!(
-                    "a = {}, b = {}",
-                    calibration.skills.weights[0], calibration.skills.bias
-                );
+                println!("{}", system1_eval::describe(&calibration.skills));
                 if config == "a" {
                     system1_eval::write_calibration(&calibration_out, &calibration)?;
                     println!("written to {}", calibration_out.display());
@@ -124,6 +129,24 @@ fn main() -> Result<()> {
                 print!("{report}");
             }
         }
+        Cli::Cv {
+            select,
+            data_dir,
+            model_dir,
+        } => {
+            if !select {
+                bail!("`cv` only runs the pre-registered selection: pass --select");
+            }
+            let granite = Granite::load(&model_dir_or_default(model_dir)?)?;
+            print!("{}", cv::select_report(&data_dir, &granite)?);
+        }
     }
     Ok(())
+}
+
+fn model_dir_or_default(model_dir: Option<PathBuf>) -> Result<PathBuf> {
+    match model_dir {
+        Some(dir) => Ok(dir),
+        None => Ok(MODEL.dir(&system1_dir()?.join("models"))),
+    }
 }

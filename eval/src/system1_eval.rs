@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use skillvolution_system1::{
     cache::{ITEM_TEXT_VERSION, VectorCache},
-    calibration::Calibration,
+    calibration::{self, Calibration},
     daemon::ItemScorer,
     engine::ModelScorer,
     features::{Feature, Head},
@@ -26,7 +26,7 @@ const RERANK_TOP: usize = 15;
 /// The stage 2 bar: points of exact-set accuracy on unseen items over the best baseline.
 const REQUIRED_GAIN_POINTS: f64 = 5.0;
 
-/// Ridge penalty on `a` and `b`: it keeps the fit finite when the classes separate.
+/// Ridge penalty on the weights and the bias: it keeps the fit finite when the classes separate.
 const L2: f64 = 1e-3;
 const MAX_ITERATIONS: usize = 100;
 const STEP_TOLERANCE: f64 = 1e-9;
@@ -64,10 +64,16 @@ impl Granite {
             model_dir.display()
         )
     }
-}
 
-impl Similarity for Granite {
-    fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>> {
+    /// The cosine of each chunk of `query` against each text, in order.
+    pub fn chunk_similarities(&self, query: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let refs = self.embedded_refs(texts);
+        let scores = self.scorer.chunk_scores(query, &refs)?;
+        Ok(scores.into_iter().map(|(_, chunks)| chunks).collect())
+    }
+
+    /// `texts` as items named by their hash, embedding the ones not in the cache yet.
+    fn embedded_refs(&self, texts: &[String]) -> Vec<ItemRef> {
         let refs: Vec<ItemRef> = texts
             .iter()
             .map(|text| ItemRef {
@@ -87,6 +93,13 @@ impl Similarity for Granite {
             })
             .collect();
         self.scorer.add_texts(new_texts);
+        refs
+    }
+}
+
+impl Similarity for Granite {
+    fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>> {
+        let refs = self.embedded_refs(texts);
         let scores = self.scorer.raw_scores(query, &refs)?;
         Ok(scores.into_iter().map(|(_, score)| score).collect())
     }
@@ -135,16 +148,16 @@ pub fn fit(data_dir: &Path, sim: &dyn Similarity) -> Result<Calibration> {
             continue;
         };
         let pairs = data.items.iter().zip(scores).filter(|(_, x)| x.is_finite());
-        samples.extend(pairs.map(|(item, &x)| (f64::from(x), gold_ids.contains(&item.id))));
+        samples.extend(pairs.map(|(item, &x)| (vec![f64::from(x)], gold_ids.contains(&item.id))));
     }
-    let (a, b) = fit_logistic(&samples)?;
+    let (weights, bias) = fit_logistic(&samples)?;
     let head = Head {
         features: vec![Feature::Cos],
-        weights: vec![a],
-        bias: b,
+        weights,
+        bias,
     };
     Ok(Calibration {
-        version: 2,
+        version: calibration::VERSION,
         fitted: true,
         skills: head.clone(),
         agents: head,
@@ -157,61 +170,102 @@ pub fn write_calibration(path: &Path, calibration: &Calibration) -> Result<()> {
     fs::write(path, format!("{json}\n")).with_context(|| format!("write {}", path.display()))
 }
 
-/// Logistic regression of the labels on one feature by Newton's method with step halving.
-/// The ridge penalty `L2` keeps `a` and `b` finite on separable data; `MAX_ITERATIONS`
-/// bounds the rest.
-pub fn fit_logistic(samples: &[(f64, bool)]) -> Result<(f64, f64)> {
-    if samples.is_empty() {
+/// Logistic regression of the labels on the features by Newton's method with step
+/// halving. Returns the weights, one per feature, and the bias. The ridge penalty `L2` keeps
+/// them finite on separable data; `MAX_ITERATIONS` bounds the rest.
+pub fn fit_logistic(samples: &[(Vec<f64>, bool)]) -> Result<(Vec<f64>, f64)> {
+    let Some((first, _)) = samples.first() else {
         bail!("no (query, item) pairs to fit the calibration on");
+    };
+    let n = first.len();
+    if samples.iter().any(|(x, _)| x.len() != n) {
+        bail!("every sample needs the same {n} features");
     }
-    let (mut a, mut b) = (0.0, 0.0);
-    let mut loss = penalized_loss(samples, a, b);
+    // The bias is the weight of a constant last feature.
+    let rows: Vec<(Vec<f64>, f64)> = samples
+        .iter()
+        .map(|(x, label)| (x.iter().copied().chain([1.0]).collect(), f64::from(*label)))
+        .collect();
+    let mut theta = vec![0.0; n + 1];
+    let mut loss = penalized_loss(&rows, &theta);
     for _ in 0..MAX_ITERATIONS {
-        let (mut grad_a, mut grad_b) = (L2 * a, L2 * b);
-        let (mut h_aa, mut h_ab, mut h_bb) = (L2, 0.0, L2);
-        for &(x, label) in samples {
-            let p = sigmoid(a * x + b);
-            let residual = p - f64::from(label);
-            let weight = p * (1.0 - p);
-            grad_a += residual * x;
-            grad_b += residual;
-            h_aa += weight * x * x;
-            h_ab += weight * x;
-            h_bb += weight;
+        let mut grad: Vec<f64> = theta.iter().map(|t| L2 * t).collect();
+        let mut hessian = vec![vec![0.0; n + 1]; n + 1];
+        for (j, row) in hessian.iter_mut().enumerate() {
+            row[j] = L2;
         }
-        let det = h_aa * h_bb - h_ab * h_ab;
-        let (delta_a, delta_b) = (
-            (h_bb * grad_a - h_ab * grad_b) / det,
-            (h_aa * grad_b - h_ab * grad_a) / det,
-        );
+        for (x, label) in &rows {
+            let p = sigmoid(dot(&theta, x));
+            let (residual, weight) = (p - label, p * (1.0 - p));
+            for j in 0..=n {
+                grad[j] += residual * x[j];
+                for k in 0..=n {
+                    hessian[j][k] += weight * x[j] * x[k];
+                }
+            }
+        }
+        let delta = solve(hessian, grad);
+        let stepped = |step: f64| -> Vec<f64> {
+            theta
+                .iter()
+                .zip(&delta)
+                .map(|(t, d)| t - step * d)
+                .collect()
+        };
         let mut step = 1.0;
-        let mut next = penalized_loss(samples, a - delta_a, b - delta_b);
+        let mut next = penalized_loss(&rows, &stepped(step));
         while next > loss && step > STEP_TOLERANCE {
             step /= 2.0;
-            next = penalized_loss(samples, a - step * delta_a, b - step * delta_b);
+            next = penalized_loss(&rows, &stepped(step));
         }
         if next > loss {
             break;
         }
-        a -= step * delta_a;
-        b -= step * delta_b;
+        theta = stepped(step);
         loss = next;
-        if (step * delta_a).abs().max((step * delta_b).abs()) < STEP_TOLERANCE {
+        if delta.iter().all(|d| (step * d).abs() < STEP_TOLERANCE) {
             break;
         }
     }
-    Ok((a, b))
+    let bias = theta.pop().expect("theta holds the bias");
+    Ok((theta, bias))
 }
 
-fn penalized_loss(samples: &[(f64, bool)], a: f64, b: f64) -> f64 {
-    let nll: f64 = samples
+fn penalized_loss(rows: &[(Vec<f64>, f64)], theta: &[f64]) -> f64 {
+    let nll: f64 = rows
         .iter()
-        .map(|&(x, label)| {
-            let z = a * x + b;
-            z.max(0.0) + (-z.abs()).exp().ln_1p() - f64::from(label) * z
+        .map(|(x, label)| {
+            let z = dot(theta, x);
+            z.max(0.0) + (-z.abs()).exp().ln_1p() - label * z
         })
         .sum();
-    nll + L2 / 2.0 * (a * a + b * b)
+    nll + L2 / 2.0 * dot(theta, theta)
+}
+
+/// Solves `a · x = b` by Gaussian elimination. The ridge term makes the Hessian positive
+/// definite, so no pivot is zero and none needs swapping.
+fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    for col in 0..n {
+        let pivot = a[col].clone();
+        for row in col + 1..n {
+            let factor = a[row][col] / pivot[col];
+            for (x, p) in a[row][col..].iter_mut().zip(&pivot[col..]) {
+                *x -= factor * p;
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for row in (0..n).rev() {
+        let rest: f64 = (row + 1..n).map(|k| a[row][k] * x[k]).sum();
+        x[row] = (b[row] - rest) / a[row][row];
+    }
+    x
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 fn sigmoid(z: f64) -> f64 {
@@ -255,14 +309,13 @@ pub fn evaluate(
     let verdict = |ok: bool| if ok { "met" } else { "NOT met" };
 
     Ok(format!(
-        "## System 1 ({set}, a={:.3}, b={:.3}, threshold {THRESHOLD:.3})\n\n{}\n\
+        "## System 1 ({set}, {}, threshold {THRESHOLD:.3})\n\n{}\n\
          ## Best lexical baseline: {name} (BM25 cutoff {cutoff:.3})\n\n{}\n\
          ## Stage 2 criteria\n\n\
          - Unseen exact set, System 1 minus {name}: {gain_points:+.1} points; paired 95 % interval {:+.1} to {:+.1}. \
          Needs at least +{REQUIRED_GAIN_POINTS:.0} with the interval above 0: {}.\n\
          - False positives on negatives (all {:.1} %, es {:.1} %) at most the baseline's (all {:.1} %, es {:.1} %): {}.\n",
-        calibration.skills.weights[0],
-        calibration.skills.bias,
+        describe(&calibration.skills),
         system.to_markdown(),
         best.to_markdown(),
         gain.low * 100.0,
@@ -274,6 +327,17 @@ pub fn evaluate(
         best.negatives.fp_rate_es * 100.0,
         verdict(fp_ok),
     ))
+}
+
+/// A head as the reports print it: each feature with its weight, then the bias.
+pub fn describe(head: &Head) -> String {
+    let terms: Vec<String> = head
+        .features
+        .iter()
+        .zip(&head.weights)
+        .map(|(feature, weight)| format!("{feature:?} {weight:.3}"))
+        .collect();
+    format!("{}, bias {:.3}", terms.join(", "), head.bias)
 }
 
 /// What `set` would give at each of `thresholds` instead of `THRESHOLD`: report-only, to
