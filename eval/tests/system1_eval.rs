@@ -180,6 +180,14 @@ fn the_logistic_fit_refuses_no_samples() {
 }
 
 #[test]
+fn the_logistic_fit_refuses_non_finite_features() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let samples = vec![(vec![0.2, 0.1], false), (vec![0.9, bad], true)];
+        assert!(fit_logistic(&samples).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn fit_writes_parameters_the_embedded_format_reads() {
     let dir = data_dir();
     let calibration = fit(dir.path(), &WordOverlap).unwrap();

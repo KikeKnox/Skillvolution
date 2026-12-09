@@ -1,5 +1,5 @@
 use skillvolution_eval::{
-    cv::{CvData, CvMetrics, evaluate_config, folds, pick_threshold, select},
+    cv::{CvData, CvMetrics, evaluate_config, folds, pick_threshold, report_selection, select},
     data::{Gold, GoldEntry, Query, SplitFile},
     items::Item,
     metrics::Prediction,
@@ -181,9 +181,10 @@ fn select_keeps_t0_and_cos_when_nothing_gains_a_point() {
         Ok(metrics(base + 0.009 * (features.len() - 1) as f64))
     })
     .unwrap();
-    assert_eq!(selection.variant, TextVariant::T0);
-    assert_eq!(selection.features, [Feature::Cos]);
-    assert_eq!(selection.metrics.exact_all, 0.600);
+    let chosen = selection.chosen.as_ref().unwrap();
+    assert_eq!(chosen.variant, TextVariant::T0);
+    assert_eq!(chosen.features, [Feature::Cos]);
+    assert_eq!(chosen.metrics.exact_all, 0.600);
     // Four variants, then one round over the four other features.
     assert_eq!(selection.log.len(), 8);
 }
@@ -201,7 +202,7 @@ fn select_prefers_the_simpler_variant_within_a_point() {
         })
     })
     .unwrap();
-    assert_eq!(selection.variant, TextVariant::T1);
+    assert_eq!(selection.chosen.unwrap().variant, TextVariant::T1);
 }
 
 #[test]
@@ -225,9 +226,10 @@ fn select_adds_a_feature_only_when_it_gains_a_point() {
         })
     })
     .unwrap();
-    assert_eq!(selection.variant, TextVariant::T0);
-    assert_eq!(selection.features, [Cos, GapBest]);
-    assert_eq!(selection.metrics.exact_all, 0.620);
+    let chosen = selection.chosen.as_ref().unwrap();
+    assert_eq!(chosen.variant, TextVariant::T0);
+    assert_eq!(chosen.features, [Cos, GapBest]);
+    assert_eq!(chosen.metrics.exact_all, 0.620);
     assert_eq!(selection.log.len(), 4 + 4 + 3);
     let discarded_row = selection.log.iter().find(|row| row.contains("CosMean]"));
     assert!(discarded_row.unwrap().contains("| none |"), "{selection:?}");
@@ -337,4 +339,42 @@ fn a_config_that_suggests_nothing_still_has_a_finite_ece() {
         let expected = if drop_half { 0.15 } else { 0.0 };
         assert!((m.ece - expected).abs() < 0.01, "{m:?}");
     }
+}
+
+#[test]
+fn with_no_valid_variant_the_report_still_shows_every_measurement() {
+    let (_, data) = separable();
+    let selection = select(|_, _| Ok(discarded())).unwrap();
+    assert!(selection.chosen.is_none());
+    assert_eq!(selection.log.len(), 4);
+
+    let report = report_selection(&data, |_, _, _| Ok(discarded())).unwrap();
+    for variant in ["T0", "T1", "T2", "T3"] {
+        assert!(
+            report.contains(&format!("| {variant} | [Cos] | none |")),
+            "{report}"
+        );
+    }
+    assert!(
+        report.contains("No configuration keeps false positives"),
+        "{report}"
+    );
+    assert!(!report.contains("Step C"), "{report}");
+}
+
+#[test]
+fn the_report_checks_the_chosen_configuration_with_half_the_items_dropped() {
+    let (_, data) = separable();
+    let report = report_selection(&data, |_, features, drop_half| {
+        Ok(match (features.len(), drop_half) {
+            (1, false) => metrics(0.60),
+            (1, true) => metrics(0.585),
+            _ => metrics(0.0),
+        })
+    })
+    .unwrap();
+    assert!(report.contains("## Chosen"), "{report}");
+    assert!(report.contains("1.5 points of exact all lost"), "{report}");
+    assert!(report.contains(": passes"), "{report}");
+    assert!(report.contains("**step C needed**"), "{report}");
 }

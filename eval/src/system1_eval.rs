@@ -181,6 +181,12 @@ pub fn fit_logistic(samples: &[(Vec<f64>, bool)]) -> Result<(Vec<f64>, f64)> {
     if samples.iter().any(|(x, _)| x.len() != n) {
         bail!("every sample needs the same {n} features");
     }
+    if samples
+        .iter()
+        .any(|(x, _)| x.iter().any(|v| !v.is_finite()))
+    {
+        bail!("a feature value is not finite (NaN or infinite)");
+    }
     // The bias is the weight of a constant last feature.
     let rows: Vec<(Vec<f64>, f64)> = samples
         .iter()

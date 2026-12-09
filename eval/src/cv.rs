@@ -369,19 +369,26 @@ fn above(oof: &[Prediction], threshold: f64) -> Vec<Prediction> {
         .collect()
 }
 
-/// The chosen configuration, and one markdown table row per measurement made to choose it.
+/// The chosen configuration, if any keeps false positives within `MAX_FP`, and one markdown
+/// table row per measurement made to choose it.
 #[derive(Debug)]
 pub struct Selection {
+    pub chosen: Option<Choice>,
+    pub log: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Choice {
     pub variant: TextVariant,
     pub features: Vec<Feature>,
     pub metrics: CvMetrics,
-    pub log: Vec<String>,
 }
 
 /// The pre-registered choice. First the item text, with `[Cos]`: the simplest variant
 /// within less than a point of the best wins (T0, then T1 or T3, then T2). Then forward
 /// selection from `[Cos]`: each round adds the feature that raises `exact_all` most, if it
-/// raises it by at least a point. A discarded configuration never wins.
+/// raises it by at least a point. A discarded configuration never wins; with no valid text
+/// variant nothing is chosen.
 pub fn select(
     mut eval: impl FnMut(TextVariant, &[Feature]) -> Result<CvMetrics>,
 ) -> Result<Selection> {
@@ -410,7 +417,7 @@ pub fn select(
                 .then(n.exact_all.total_cmp(&m.exact_all))
         })
     else {
-        bail!("no text variant keeps false positives within {MAX_FP}");
+        return Ok(Selection { chosen: None, log });
     };
 
     let mut features = vec![Feature::Cos];
@@ -436,9 +443,11 @@ pub fn select(
         }
     }
     Ok(Selection {
-        variant,
-        features,
-        metrics,
+        chosen: Some(Choice {
+            variant,
+            features,
+            metrics,
+        }),
         log,
     })
 }
@@ -476,7 +485,7 @@ fn row(variant: TextVariant, features: &[Feature], m: &CvMetrics) -> String {
 }
 
 /// Runs the selection on `data_dir`'s calibration set with granite and returns the markdown
-/// report: every measurement, the choice, its drop-half check and the step C trigger.
+/// report of `report_selection`.
 pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
     let ctx = CvData::load(data_dir)?;
     // Each variant's signals are computed once and shared by all its configurations.
@@ -495,39 +504,29 @@ pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
             .map(|(_, signals)| signals.as_slice())
             .expect("signals of every variant")
     };
-    let selection = select(|variant, features| {
-        evaluate_config(signals_of(variant), variant, &ctx, features, false)
-    })?;
-    let dropped = evaluate_config(
-        signals_of(selection.variant),
-        selection.variant,
-        &ctx,
-        &selection.features,
-        true,
-    )?;
+    report_selection(&ctx, |variant, features, drop_half| {
+        evaluate_config(signals_of(variant), variant, &ctx, features, drop_half)
+    })
+}
 
-    let chosen = &selection.metrics;
-    let loss = (chosen.exact_all - dropped.exact_all) * 100.0;
-    let robust = drop_half_passes(chosen, &dropped);
-    let gain = (chosen.exact_pos - chosen.hook_exact_pos) * 100.0;
+/// Runs `select` with `measure(variant, features, drop_half)` and returns the markdown report:
+/// every measurement, then the choice, its drop-half check and the step C trigger. With no
+/// valid configuration the measurements are still reported, and say why nothing was chosen.
+pub fn report_selection(
+    ctx: &CvData,
+    mut measure: impl FnMut(TextVariant, &[Feature], bool) -> Result<CvMetrics>,
+) -> Result<String> {
+    let selection = select(|variant, features| measure(variant, features, false))?;
     let excluded: Vec<String> = ctx
         .folds
         .excluded
         .iter()
         .map(|(qid, reason)| format!("{qid} ({reason})"))
         .collect();
-    Ok(format!(
+    let mut out = format!(
         "## System 1 cross-validation (calibration set, one cluster out)\n\n\
          {} folds, {} queries scored. Positives left out: {}.\n\n\
-         {TABLE_HEADER}{}\n\n\
-         ## Chosen\n\n{TABLE_HEADER}{}\n\n\
-         ## Half of the non-gold items dropped\n\n{TABLE_HEADER}{}\n\n\
-         {loss:.1} points of exact all lost, full-pool ECE {:.3}: {} (at most \
-         {DROP_HALF_MAX_LOSS_POINTS} points lost and full-pool ECE at most {MAX_ECE}). \
-         The drop-half ECE ({:.3}) is informational only: keeping every gold item while \
-         halving the rest raises the share of gold pairs, which inflates it.\n\n\
-         ## Step C trigger\n\n\
-         Exact on positives minus the hook's on the same queries: {gain:+.1} points. {}\n",
+         {TABLE_HEADER}{}\n\n",
         ctx.folds.count,
         ctx.folds.of.len(),
         if excluded.is_empty() {
@@ -536,17 +535,44 @@ pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
             excluded.join(", ")
         },
         selection.log.join("\n"),
-        row(selection.variant, &selection.features, chosen),
-        row(selection.variant, &selection.features, &dropped),
+    );
+    let Some(choice) = selection.chosen else {
+        out.push_str(&format!(
+            "## Chosen\n\nNo configuration keeps false positives within {MAX_FP}: nothing is \
+             chosen, so there is no drop-half check and no step C trigger.\n"
+        ));
+        return Ok(out);
+    };
+
+    let dropped = measure(choice.variant, &choice.features, true)?;
+    let chosen = &choice.metrics;
+    let loss = (chosen.exact_all - dropped.exact_all) * 100.0;
+    let gain = (chosen.exact_pos - chosen.hook_exact_pos) * 100.0;
+    out.push_str(&format!(
+        "## Chosen\n\n{TABLE_HEADER}{}\n\n\
+         ## Half of the non-gold items dropped\n\n{TABLE_HEADER}{}\n\n\
+         {loss:.1} points of exact all lost, full-pool ECE {:.3}: {} (at most \
+         {DROP_HALF_MAX_LOSS_POINTS} points lost and full-pool ECE at most {MAX_ECE}). \
+         The drop-half ECE ({:.3}) is informational only: keeping every gold item while \
+         halving the rest raises the share of gold pairs, which inflates it.\n\n\
+         ## Step C trigger\n\n\
+         Exact on positives minus the hook's on the same queries: {gain:+.1} points. {}\n",
+        row(choice.variant, &choice.features, chosen),
+        row(choice.variant, &choice.features, &dropped),
         chosen.ece,
-        if robust { "passes" } else { "FAILS" },
+        if drop_half_passes(chosen, &dropped) {
+            "passes"
+        } else {
+            "FAILS"
+        },
         dropped.ece,
         if gain < STEP_C_GAIN_POINTS {
             format!("Under {STEP_C_GAIN_POINTS}: **step C needed**.")
         } else {
             format!("At least {STEP_C_GAIN_POINTS}: step C not needed.")
         },
-    ))
+    ));
+    Ok(out)
 }
 
 /// Whether the chosen configuration survives half of the non-gold items going away: it loses
