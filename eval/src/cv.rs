@@ -6,13 +6,14 @@ use crate::{
     baseline,
     data::{Gold, Query, SplitFile, load_gold, load_queries, load_split},
     items::{Item, load_items},
-    metrics::{Prediction, report, splitmix64},
+    metrics::{Prediction, ece, report, splitmix64},
     system1_eval::{Granite, fit_logistic},
     variants::{self, TextVariant},
 };
 use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
 use skillvolution_system1::{
+    bm25::bm25_scores,
     features::{Feature, Head, ItemSignals, feature_rows},
     protocol::shown_score,
 };
@@ -149,25 +150,26 @@ impl CvData {
 
 /// Out-of-fold results of one configuration, and the hook's on the same queries.
 /// `threshold: None` means no threshold keeps false positives within `MAX_FP`: the
-/// configuration is discarded, and the rest is measured at `STRICTEST`.
+/// configuration is discarded, and the rest is measured at `STRICTEST`. `ece` is over every
+/// predicted (query, item) pair, suggested or not.
 #[derive(Debug, Clone)]
 pub struct CvMetrics {
     pub threshold: Option<f64>,
     pub exact_all: f64,
     pub exact_pos: f64,
     pub fp: f64,
-    /// NaN when nothing was suggested.
     pub ece: f64,
     pub hook_exact_pos: f64,
     pub hook_fp: f64,
 }
 
-/// Measures a head over `features` out of fold. `signals` is indexed `[query][item]` in the
-/// order of `ctx.queries` and `ctx.items`; queries without a fold are not scored. With
-/// `drop_half`, each query is predicted on its gold and half of its other items, at the
-/// threshold chosen on all of them.
+/// Measures a head over `features` out of fold. `signals` are `variant`'s, indexed
+/// `[query][item]` in the order of `ctx.queries` and `ctx.items`; queries without a fold are
+/// not scored. With `drop_half`, each query is predicted on its gold and half of its other
+/// items, with BM25 recomputed over them, at the threshold chosen on all of them.
 pub fn evaluate_config(
     signals: &[Vec<ItemSignals>],
+    variant: TextVariant,
     ctx: &CvData,
     features: &[Feature],
     drop_half: bool,
@@ -185,11 +187,16 @@ pub fn evaluate_config(
         .filter(|q| ctx.folds.of.contains_key(&q.qid))
         .cloned()
         .collect();
-    let all_items = out_of_fold(signals, ctx, features, false)?;
+    let docs: Vec<String> = ctx
+        .items
+        .iter()
+        .map(|item| variants::bm25_doc(variant, item))
+        .collect();
+    let all_items = out_of_fold(signals, &docs, ctx, features, false)?;
     // The threshold belongs to the configuration, so the drop-half check does not re-pick it.
     let threshold = pick_threshold(&ctx.gold, &scored, &all_items);
     let predicted = if drop_half {
-        out_of_fold(signals, ctx, features, true)?
+        out_of_fold(signals, &docs, ctx, features, true)?
     } else {
         all_items
     };
@@ -202,21 +209,31 @@ pub fn evaluate_config(
         &no_unseen,
     );
     let hook = report(&ctx.gold, &ctx.hook, &scored, &no_unseen);
+    let pairs: Vec<(f32, bool)> = predicted
+        .iter()
+        .flat_map(|pred| {
+            let gold = gold_ids(&ctx.gold, &pred.qid);
+            let ps = pred.scores.iter().flatten().copied();
+            ps.zip(&pred.ids).map(move |(p, id)| (p, gold.contains(id)))
+        })
+        .collect();
     Ok(CvMetrics {
         threshold,
         exact_all: head.exact_all,
         exact_pos: head.seen.exact,
         fp: head.negatives.fp_rate,
-        ece: head.ece.unwrap_or(f64::NAN),
+        ece: ece(&pairs),
         hook_exact_pos: hook.seen.exact,
         hook_fp: hook.negatives.fp_rate,
     })
 }
 
 /// The `p` of every item of each scored query, in item order, from a head fitted on the
-/// other folds. With `drop_half` the features are computed over the items the query keeps.
+/// other folds. With `drop_half` the features are computed over the items the query keeps,
+/// and BM25 over their `docs`.
 fn out_of_fold(
     signals: &[Vec<ItemSignals>],
+    docs: &[String],
     ctx: &CvData,
     features: &[Feature],
     drop_half: bool,
@@ -261,18 +278,18 @@ fn out_of_fold(
             bias,
         };
         for q in scored.iter().filter(|q| q.fold == fold) {
-            let qid = &ctx.queries[q.index].qid;
-            let kept: Vec<usize> = if drop_half {
-                half_kept(qid, q.gold, &ctx.items)
+            let query = &ctx.queries[q.index];
+            let (kept, pool): (Vec<usize>, Vec<ItemSignals>) = if drop_half {
+                let kept = half_kept(&query.qid, q.gold, &ctx.items);
+                let pool = reduced_pool(&query.query, &signals[q.index], docs, &kept);
+                (kept, pool)
             } else {
-                (0..ctx.items.len()).collect()
+                ((0..ctx.items.len()).collect(), signals[q.index].clone())
             };
-            let subset: Vec<ItemSignals> =
-                kept.iter().map(|&k| signals[q.index][k].clone()).collect();
             predictions.push(Prediction {
-                qid: qid.clone(),
+                qid: query.qid.clone(),
                 ids: kept.iter().map(|&k| ctx.items[k].id.clone()).collect(),
-                scores: Some(head.scores(&subset)),
+                scores: Some(head.scores(&pool)),
             });
         }
     }
@@ -296,6 +313,24 @@ fn half_kept(qid: &str, gold: &[String], items: &[Item]) -> Vec<usize> {
     kept.extend(&others[..others.len() / 2]);
     kept.sort_unstable();
     kept
+}
+
+/// The signals of the `kept` items, with BM25 recomputed over their `docs` alone, as the
+/// daemon would score them if only those items were visible.
+fn reduced_pool(
+    query: &str,
+    signals: &[ItemSignals],
+    docs: &[String],
+    kept: &[usize],
+) -> Vec<ItemSignals> {
+    let kept_docs: Vec<&str> = kept.iter().map(|&k| docs[k].as_str()).collect();
+    kept.iter()
+        .zip(bm25_scores(query, &kept_docs))
+        .map(|(&k, bm25)| ItemSignals {
+            chunk_cos: signals[k].chunk_cos.clone(),
+            bm25,
+        })
+        .collect()
 }
 
 /// The grid threshold with the best `exact_all` among those with false positives within
@@ -428,7 +463,7 @@ const TABLE_HEADER: &str = "| Variant | Features | Threshold | Exact all | Exact
 
 fn row(variant: TextVariant, features: &[Feature], m: &CvMetrics) -> String {
     let pct = |x: f64| format!("{:.1} %", x * 100.0);
-    let threshold = m.threshold.map_or("-".to_owned(), |t| format!("{t:.2}"));
+    let threshold = m.threshold.map_or("none".to_owned(), |t| format!("{t:.2}"));
     format!(
         "| {variant:?} | {features:?} | {threshold} | {} | {} | {} | {:.3} | {} | {} |",
         pct(m.exact_all),
@@ -460,10 +495,12 @@ pub fn select_report(data_dir: &Path, granite: &Granite) -> Result<String> {
             .map(|(_, signals)| signals.as_slice())
             .expect("signals of every variant")
     };
-    let selection =
-        select(|variant, features| evaluate_config(signals_of(variant), &ctx, features, false))?;
+    let selection = select(|variant, features| {
+        evaluate_config(signals_of(variant), variant, &ctx, features, false)
+    })?;
     let dropped = evaluate_config(
         signals_of(selection.variant),
+        selection.variant,
         &ctx,
         &selection.features,
         true,
@@ -541,5 +578,32 @@ mod tests {
         assert_eq!(kept.len(), 1 + 10 / 2, "{kept:?}");
         assert!(kept.is_sorted(), "{kept:?}");
         assert_eq!(kept, half_kept("q1", &gold, &items));
+    }
+
+    #[test]
+    fn a_reduced_pool_gets_bm25_over_its_own_documents() {
+        let docs: Vec<String> = ["tokio runtime", "tokio serde", "tokio clap", "json"]
+            .map(String::from)
+            .to_vec();
+        let signals: Vec<ItemSignals> = (0..4)
+            .map(|i| ItemSignals {
+                chunk_cos: vec![i as f32],
+                bm25: -1.0,
+            })
+            .collect();
+        let reduced = reduced_pool("tokio", &signals, &docs, &[0, 3]);
+        let full = bm25_scores(
+            "tokio",
+            &["tokio runtime", "tokio serde", "tokio clap", "json"],
+        );
+        let expected = bm25_scores("tokio", &["tokio runtime", "json"]);
+        assert_eq!(reduced.len(), 2);
+        assert_eq!(
+            (reduced[0].bm25, reduced[1].bm25),
+            (expected[0], expected[1])
+        );
+        // "tokio" is rarer in the reduced pool, so its IDF, and the score, rise.
+        assert!(reduced[0].bm25 > full[0], "{reduced:?} vs {full:?}");
+        assert_eq!(reduced[1].chunk_cos, [3.0]);
     }
 }

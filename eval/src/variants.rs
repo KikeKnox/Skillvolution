@@ -35,10 +35,15 @@ pub fn texts(variant: TextVariant, item: &Item) -> Vec<String> {
     }
 }
 
+/// What BM25 scores for `item` under `variant`: its texts joined by a newline.
+pub fn bm25_doc(variant: TextVariant, item: &Item) -> String {
+    texts(variant, item).join("\n")
+}
+
 /// The signals of every item for each query, in the order of `queries` and `items`.
 /// `chunk_similarities(query, texts)` gives the cosine of each query chunk for each text. An
-/// item with several texts takes, chunk by chunk, the best of them; BM25 scores its texts
-/// joined by a newline, with the IDF over `items`.
+/// item with several texts takes, chunk by chunk, the best of them; BM25 scores its
+/// `bm25_doc`, with the IDF over `items`.
 pub fn signals(
     variant: TextVariant,
     items: &[Item],
@@ -47,7 +52,7 @@ pub fn signals(
 ) -> Result<Vec<Vec<ItemSignals>>> {
     let per_item: Vec<Vec<String>> = items.iter().map(|item| texts(variant, item)).collect();
     let all_texts = per_item.concat();
-    let docs: Vec<String> = per_item.iter().map(|t| t.join("\n")).collect();
+    let docs: Vec<String> = items.iter().map(|item| bm25_doc(variant, item)).collect();
     let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
     queries
         .iter()

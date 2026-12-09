@@ -229,10 +229,16 @@ fn select_adds_a_feature_only_when_it_gains_a_point() {
     assert_eq!(selection.features, [Cos, GapBest]);
     assert_eq!(selection.metrics.exact_all, 0.620);
     assert_eq!(selection.log.len(), 4 + 4 + 3);
+    let discarded_row = selection.log.iter().find(|row| row.contains("CosMean]"));
+    assert!(discarded_row.unwrap().contains("| none |"), "{selection:?}");
 }
 
 /// Two clusters of two items; each positive's gold scores 0.9 and everything else 0.2.
 fn separable() -> (Vec<Vec<ItemSignals>>, CvData) {
+    with_cosines(0.9, 0.2)
+}
+
+fn with_cosines(gold_cos: f32, other_cos: f32) -> (Vec<Vec<ItemSignals>>, CvData) {
     let items: Vec<Item> = ["a", "b", "c", "d"].into_iter().map(item).collect();
     let mut entries: Vec<(String, Vec<&str>)> = Vec::new();
     for (i, id) in ["a", "b", "c", "d"]
@@ -253,9 +259,9 @@ fn separable() -> (Vec<Vec<ItemSignals>>, CvData) {
                 .iter()
                 .map(|item| ItemSignals {
                     chunk_cos: vec![if gold_ids.contains(&item.id.as_str()) {
-                        0.9
+                        gold_cos
                     } else {
-                        0.2
+                        other_cos
                     }],
                     bm25: 0.0,
                 })
@@ -292,7 +298,8 @@ fn separable() -> (Vec<Vec<ItemSignals>>, CvData) {
 fn separable_signals_are_found_out_of_fold_and_survive_dropping_half() {
     let (signals, data) = separable();
     for drop_half in [false, true] {
-        let m = evaluate_config(&signals, &data, &[Feature::Cos], drop_half).unwrap();
+        let m =
+            evaluate_config(&signals, TextVariant::T0, &data, &[Feature::Cos], drop_half).unwrap();
         assert!(m.threshold.is_some(), "{m:?}");
         assert_eq!(m.exact_all, 1.0, "{m:?}");
         assert_eq!(m.exact_pos, 1.0, "{m:?}");
@@ -311,6 +318,23 @@ fn queries_without_a_fold_are_not_scored() {
     let split = split(&[], &[&["a", "b"], &["c", "d"]]);
     data.folds = folds(&split, &data.gold, &data.queries, SEED);
     assert!(!data.folds.of.contains_key("p00"));
-    let m = evaluate_config(&signals, &data, &[Feature::Cos], false).unwrap();
+    let m = evaluate_config(&signals, TextVariant::T0, &data, &[Feature::Cos], false).unwrap();
     assert_eq!(m.exact_all, 1.0, "{m:?}");
+}
+
+#[test]
+fn a_config_that_suggests_nothing_still_has_a_finite_ece() {
+    // Every item scores the same, so `p` is near the share of gold pairs (15 %) everywhere:
+    // any threshold low enough to suggest something fails the FP limit.
+    let (signals, data) = with_cosines(0.2, 0.2);
+    for drop_half in [false, true] {
+        let m =
+            evaluate_config(&signals, TextVariant::T0, &data, &[Feature::Cos], drop_half).unwrap();
+        assert_eq!((m.exact_pos, m.fp), (0.0, 0.0), "nothing suggested: {m:?}");
+        assert!(m.ece.is_finite(), "{m:?}");
+        // On every item `p` matches the 15 % of gold pairs. Dropping half the non-gold
+        // items doubles that share, so the same `p` is off by 15 points there.
+        let expected = if drop_half { 0.15 } else { 0.0 };
+        assert!((m.ece - expected).abs() < 0.01, "{m:?}");
+    }
 }
