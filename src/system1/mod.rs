@@ -21,7 +21,9 @@ use std::{
     thread::{self, sleep},
     time::{Duration, Instant},
 };
+use toml_edit::DocumentMut;
 
+const MAX_WAIT_MS: i64 = 60_000;
 const BINARY: &str = if cfg!(windows) {
     "skillvolution-system1.exe"
 } else {
@@ -34,18 +36,67 @@ pub(crate) const POLL: Duration = Duration::from_millis(25);
 /// request that times out costs the connection, and for the score that follows.
 pub(crate) const ANSWER_TIME: Duration = Duration::from_millis(500);
 
+/// How long each caller waits on the daemon before falling back to the lexical ranking.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// For the daemon to answer `Hello`: tells a hung daemon from a slow one.
+    pub hello: Duration,
+    /// For the hook's score.
+    pub hook_score: Duration,
+    /// For the MCP search, connecting and scoring.
+    pub search: Duration,
+}
+
 /// Where `install` puts the daemon binary: `~/.skillvolution/system1/bin/`.
 pub fn binary_path() -> Result<PathBuf> {
     Ok(system1_dir()?.join("bin").join(BINARY))
 }
 
-/// Whether the config enables System 1 and its binary is there. A config that cannot be
-/// read counts as disabled: callers fall back to the lexical ranking.
+/// The waits from `[system1]` in the global config.
+pub fn waits() -> Result<Waits> {
+    waits_at(&config::config_path()?)
+}
+
+/// The waits from the config at `path`; absent keys take their defaults. Parsed here and not in
+/// `config::load`, so that a bad wait only turns System 1 off and never breaks another command.
+pub fn waits_at(path: &Path) -> Result<Waits> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+    };
+    let doc: DocumentMut = text
+        .parse()
+        .with_context(|| format!("parse {}", path.display()))?;
+    let wait = |key: &str, default_ms: u64| -> Result<Duration> {
+        let Some(item) = doc.get("system1").and_then(|table| table.get(key)) else {
+            return Ok(Duration::from_millis(default_ms));
+        };
+        item.as_integer()
+            .filter(|ms| (1..=MAX_WAIT_MS).contains(ms))
+            .map(|ms| Duration::from_millis(ms as u64))
+            .ok_or_else(|| {
+                anyhow!(
+                    "`system1.{key}` in {} must be an integer from 1 to {MAX_WAIT_MS}",
+                    path.display()
+                )
+            })
+    };
+    Ok(Waits {
+        hello: wait("hello_wait_ms", 200)?,
+        // Placeholder until the worst case is measured.
+        hook_score: wait("hook_score_wait_ms", 300)?,
+        search: wait("search_wait_ms", 2000)?,
+    })
+}
+
+/// Whether the config enables System 1 with valid waits and its binary is there. A config
+/// that cannot be read counts as disabled: callers fall back to the lexical ranking.
 pub fn is_enabled() -> bool {
     let enabled = config::config_path()
         .and_then(|path| config::load(&path))
         .is_ok_and(|config| config.system1_enabled);
-    enabled && binary_path().is_ok_and(|path| path.exists())
+    enabled && waits().is_ok() && binary_path().is_ok_and(|path| path.exists())
 }
 
 /// `enable`: turns System 1 on again after `disable`.
@@ -67,6 +118,9 @@ pub fn status(vault: &Path) -> Result<()> {
     let enabled = config::load(&config::config_path()?)?.system1_enabled;
     println!("installed: {}", yes_no(installed));
     println!("enabled: {}", yes_no(enabled));
+    if let Err(err) = waits() {
+        println!("waits: invalid, System 1 is off until fixed ({err:#})");
+    }
     let deadline = Instant::now() + Duration::from_secs(2);
     let Ok(stream) = open_stream(deadline) else {
         println!("daemon: not running");

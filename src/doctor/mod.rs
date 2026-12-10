@@ -153,6 +153,12 @@ fn all_checks(db: &Path) -> Result<Vec<Check>> {
     if let Some(detail) = setup::double_install_warning(&globally_configured) {
         checks.push(Check::warn("legacy install", detail));
     }
+    if let Err(err) = crate::system1::waits() {
+        checks.push(Check::warn(
+            "system1 waits",
+            format!("{err:#}; System 1 is off until fixed"),
+        ));
+    }
     checks.extend(agent_checks(db));
     checks.extend(promotion_checks(db));
     Ok(checks)

@@ -14,10 +14,8 @@ use skillvolution_system1::protocol::{ItemRef, Kind, THRESHOLD, shown_score};
 use std::collections::HashMap;
 use std::path::Path;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-/// How long a search waits for the daemon (connecting and scoring) before going lexical.
-const TIMEOUT: Duration = Duration::from_secs(2);
 /// The lexical search's query limit, which the fallback cuts a long description to.
 const LEXICAL_QUERY_BYTES: usize = 512;
 /// With more visible skills than this, only the best lexical matches are scored.
@@ -26,7 +24,7 @@ const LEXICAL_CANDIDATES: i64 = 200;
 
 /// Connects to the daemon, starting it if needed; `None` when it does not come up in time.
 pub(super) fn connect(vault: &Path) -> Option<Client> {
-    Client::connect_or_spawn(vault, TIMEOUT).ok()
+    Client::connect_or_spawn(vault, system1::waits().ok()?.search).ok()
 }
 
 impl Server {
@@ -71,7 +69,10 @@ impl Server {
     /// The skills System 1 scores at or above `THRESHOLD`, or `None` to search lexically.
     fn skills_by_system1(&mut self, args: &SearchArgs) -> Result<Option<Value>> {
         let (limit, offset) = page_bounds(args.limit, args.offset)?;
-        let deadline = Instant::now() + TIMEOUT;
+        let Ok(waits) = system1::waits() else {
+            return Ok(None);
+        };
+        let deadline = Instant::now() + waits.search;
         if !self.system1_ready(deadline) {
             return Ok(None);
         }
@@ -116,7 +117,10 @@ impl Server {
 
     /// The vault agents System 1 scores at or above `THRESHOLD`, or `None` to search lexically.
     fn agents_by_system1(&mut self, args: &SearchArgs) -> Result<Option<Value>> {
-        let deadline = Instant::now() + TIMEOUT;
+        let Ok(waits) = system1::waits() else {
+            return Ok(None);
+        };
+        let deadline = Instant::now() + waits.search;
         if !self.system1_ready(deadline) {
             return Ok(None);
         }
