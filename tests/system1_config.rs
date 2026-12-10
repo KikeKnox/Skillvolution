@@ -23,7 +23,7 @@ fn absent_keys_use_the_defaults() {
     let home = Home::new();
     let defaults = Waits {
         hello: ms(200),
-        hook_score: ms(300),
+        hook_score: ms(3250),
         search: ms(2000),
     };
     assert_eq!(

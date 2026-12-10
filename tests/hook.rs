@@ -813,7 +813,7 @@ fn an_unrelated_or_stopword_only_prompt_suggests_nothing() {
         );
         let input = json!({ "prompt": prompt }).to_string();
         assert!(
-            hook::prompt(&vault, None, &input).unwrap().is_none(),
+            hook::prompt(&vault, None, &input, None).unwrap().is_none(),
             "{prompt}"
         );
     }
@@ -935,7 +935,7 @@ fn prompt_context_lists_matches_with_outcomes_and_the_instruction() {
     let dir = tempfile::tempdir().unwrap();
     let vault = retrieval_vault(dir.path());
     let input = json!({"session_id": "s1", "prompt": "cargo tests are flaky"}).to_string();
-    let text = hook::prompt(&vault, None, &input).unwrap().unwrap();
+    let text = hook::prompt(&vault, None, &input, None).unwrap().unwrap();
     assert!(
         text.contains(
             "- cargo-flaky-tests v1: Use when cargo test fails intermittently with timeouts [helped 0, failed 0]\n"
@@ -952,7 +952,7 @@ fn prompt_context_lists_matches_with_outcomes_and_the_instruction() {
     );
     // A payload without a prompt field suggests nothing.
     let input = json!({"session_id": "s1"}).to_string();
-    assert!(hook::prompt(&vault, None, &input).unwrap().is_none());
+    assert!(hook::prompt(&vault, None, &input, None).unwrap().is_none());
 }
 
 // --- Devin hooks (flag-based; the payloads carry no transcript) -------------

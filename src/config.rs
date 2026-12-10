@@ -61,7 +61,8 @@ fn vault(doc: &DocumentMut, path: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(base.join(vault)))
 }
 
-fn system1_enabled(doc: &DocumentMut, path: &Path) -> Result<bool> {
+/// `enabled` under `[system1]` in `doc`, the config at `path`; off when unset.
+pub(crate) fn system1_enabled(doc: &DocumentMut, path: &Path) -> Result<bool> {
     let Some(item) = doc.get("system1").and_then(|table| table.get("enabled")) else {
         return Ok(false);
     };

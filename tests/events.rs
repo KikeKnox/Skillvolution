@@ -289,7 +289,7 @@ fn hooks_record_session_start_and_suggest_with_the_stored_client_version() {
     );
     let all = events(&db, Some("suggest"));
     assert_eq!(all.len(), 2, "{all:?}");
-    assert_eq!(all[1].data, json!({"suggested": []}));
+    assert_eq!(all[1].data, json!({"engine": "lexical", "suggested": []}));
     assert!(!format!("{all:?}").contains("quantum"));
 }
 

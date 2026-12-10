@@ -6,21 +6,16 @@ use super::tools::SYSTEM1_QUERY_CHARS;
 use super::{SearchArgs, Server};
 use crate::hook;
 use crate::mcp_agents;
+use crate::system1::score::{self, LEXICAL_QUERY_BYTES, cut};
 use crate::system1::{self, ANSWER_TIME, Client, POLL, Scored};
 use crate::vault::{Event, SkillMetadata, search_query_for_event};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use skillvolution_system1::protocol::{ItemRef, Kind, THRESHOLD, shown_score};
+use skillvolution_system1::protocol::{ItemRef, Kind};
 use std::collections::HashMap;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::Instant;
-
-/// The lexical search's query limit, which the fallback cuts a long description to.
-const LEXICAL_QUERY_BYTES: usize = 512;
-/// With more visible skills than this, only the best lexical matches are scored.
-const MAX_CANDIDATES: usize = 2000;
-const LEXICAL_CANDIDATES: i64 = 200;
 
 /// Connects to the daemon, starting it if needed; `None` when it does not come up in time.
 pub(super) fn connect(vault: &Path) -> Option<Client> {
@@ -76,14 +71,8 @@ impl Server {
         if !self.system1_ready(deadline) {
             return Ok(None);
         }
-        let project = self.project.as_deref();
-        let visible = self.vault.all_visible(project, "skill")?;
-        let visible = if visible.len() > MAX_CANDIDATES {
-            self.best_lexical_skills(&args.query)?
-        } else {
-            visible
-        };
-        let items = self.items_of(visible.iter());
+        let visible = score::visible_skills(&self.vault, self.project.as_deref(), &args.query)?;
+        let items = score::items(&visible);
         let Some(scores) = self.system1_scores(&args.query, &items, Kind::Skill, deadline) else {
             return Ok(None);
         };
@@ -125,7 +114,7 @@ impl Server {
             return Ok(None);
         }
         let visible = self.vault.all_visible(self.project.as_deref(), "agent")?;
-        let items = self.items_of(visible.iter());
+        let items = score::items(&visible);
         let Some(scores) = self.system1_scores(&args.query, &items, Kind::Agent, deadline) else {
             return Ok(None);
         };
@@ -179,33 +168,6 @@ impl Server {
         let mut value = serde_json::to_value(page)?;
         value["engine"] = json!("lexical");
         Ok(value)
-    }
-
-    fn best_lexical_skills(&self, query: &str) -> Result<Vec<SkillMetadata>> {
-        let query = cut(query, LEXICAL_QUERY_BYTES);
-        let mut best = Vec::new();
-        while (best.len() as i64) < LEXICAL_CANDIDATES {
-            let page = self
-                .vault
-                .search(query, self.project.as_deref(), 100, best.len() as i64)?;
-            let has_more = page.has_more;
-            best.extend(page.skills);
-            if !has_more {
-                break;
-            }
-        }
-        Ok(best)
-    }
-
-    /// What the daemon scores for each of `entries`: its id and version. The daemon reads the
-    /// vectors from the vault, so no text travels.
-    fn items_of<'a>(&self, entries: impl Iterator<Item = &'a SkillMetadata>) -> Vec<ItemRef> {
-        entries
-            .map(|entry| ItemRef {
-                id: entry.id.clone(),
-                version: entry.version,
-            })
-            .collect()
     }
 
     /// Whether System 1 can score now: enabled, connected, and its model loaded, waiting for
@@ -262,13 +224,7 @@ impl Server {
                 }
             }
         };
-        let mut matches: Vec<(String, f64)> = scores
-            .into_iter()
-            .map(|(id, score)| (id, shown_score(score)))
-            .filter(|(_, score)| *score >= THRESHOLD)
-            .collect();
-        matches.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Some(matches)
+        Some(score::matches(scores))
     }
 }
 
@@ -284,13 +240,4 @@ fn page_bounds(limit: i64, offset: i64) -> Result<(usize, usize)> {
     ensure!((1..=100).contains(&limit), "limit must be 1..100");
     ensure!(offset >= 0, "offset must be nonnegative");
     Ok((limit as usize, offset as usize))
-}
-
-/// `text` cut to at most `max_bytes`, at a character boundary.
-fn cut(text: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }

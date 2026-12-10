@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use clap::Subcommand;
 use skillvolution::{
     clients::{ClientKind, ContinueOutput, HookCommand, HookCommands, SessionOutput, StopJudgment},
-    hook,
+    hook, system1,
 };
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -293,9 +293,13 @@ pub(crate) fn run_hook(event: HookEvent, db: &Option<PathBuf>) -> Result<()> {
                 .prompt_event()
                 .context("this client's prompt hook cannot inject context")?;
             let project = resolve_project(project)?;
-            if let Some(context) =
-                hook::prompt_recorded(&open(db)?, project.as_deref(), &input, client.0)?
-            {
+            if let Some(context) = hook::prompt_recorded(
+                &open(db)?,
+                project.as_deref(),
+                &input,
+                client.0,
+                system1::enabled_waits().as_ref(),
+            )? {
                 println!(
                     "{}",
                     serde_json::json!({

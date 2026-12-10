@@ -4,6 +4,7 @@
 //! the wait happens on a thread of its own (see `bounded`).
 
 pub mod install;
+pub mod score;
 
 use crate::config;
 use anyhow::{Context, Result, anyhow, bail};
@@ -60,14 +61,22 @@ pub fn waits() -> Result<Waits> {
 /// The waits from the config at `path`; absent keys take their defaults. Parsed here and not in
 /// `config::load`, so that a bad wait only turns System 1 off and never breaks another command.
 pub fn waits_at(path: &Path) -> Result<Waits> {
+    waits_in(&read_config(path)?, path)
+}
+
+/// The config at `path`; a missing file is an empty one.
+fn read_config(path: &Path) -> Result<DocumentMut> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
     };
-    let doc: DocumentMut = text
-        .parse()
-        .with_context(|| format!("parse {}", path.display()))?;
+    text.parse()
+        .with_context(|| format!("parse {}", path.display()))
+}
+
+/// The waits from `doc`, the config at `path`.
+fn waits_in(doc: &DocumentMut, path: &Path) -> Result<Waits> {
     let wait = |key: &str, default_ms: u64| -> Result<Duration> {
         let Some(item) = doc.get("system1").and_then(|table| table.get(key)) else {
             return Ok(Duration::from_millis(default_ms));
@@ -84,8 +93,9 @@ pub fn waits_at(path: &Path) -> Result<Waits> {
     };
     Ok(Waits {
         hello: wait("hello_wait_ms", 200)?,
-        // Placeholder until the worst case is measured.
-        hook_score: wait("hook_score_wait_ms", 300)?,
+        // The p99 of a worst-case prompt (8 lines of 512 tokens) on the reference laptop,
+        // 2148 ms, times 1.5, rounded up to 50 ms (docs/plans/2026-12-10-system1-hook-results.md).
+        hook_score: wait("hook_score_wait_ms", 3250)?,
         search: wait("search_wait_ms", 2000)?,
     })
 }
@@ -93,10 +103,19 @@ pub fn waits_at(path: &Path) -> Result<Waits> {
 /// Whether the config enables System 1 with valid waits and its binary is there. A config
 /// that cannot be read counts as disabled: callers fall back to the lexical ranking.
 pub fn is_enabled() -> bool {
-    let enabled = config::config_path()
-        .and_then(|path| config::load(&path))
-        .is_ok_and(|config| config.system1_enabled);
-    enabled && waits().is_ok() && binary_path().is_ok_and(|path| path.exists())
+    enabled_waits().is_some()
+}
+
+/// The waits when `is_enabled`, else `None`, from one read of the config: the prompt hook
+/// asks on every prompt.
+pub fn enabled_waits() -> Option<Waits> {
+    let path = config::config_path().ok()?;
+    let doc = read_config(&path).ok()?;
+    let installed = binary_path().is_ok_and(|binary| binary.exists());
+    if !config::system1_enabled(&doc, &path).ok()? || !installed {
+        return None;
+    }
+    waits_in(&doc, &path).ok()
 }
 
 /// `enable`: turns System 1 on again after `disable`.
