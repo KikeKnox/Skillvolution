@@ -1,6 +1,8 @@
 //! `skillvolution system1 install|remove|enable|disable|status`, run as a user would, each
 //! test in its own HOME.
 
+#[path = "support/mod.rs"]
+mod support;
 mod system1_common;
 
 use std::{
@@ -25,6 +27,35 @@ fn install_from_a_local_binary_enables_system1() {
         "{}",
         home.config()
     );
+}
+
+#[test]
+fn install_backfills_the_configured_vault() {
+    let home = Home::new();
+    let db = home.path().join("vault.db");
+    let draft = support::Draft::new("a")
+        .description("rust runtime")
+        .content("rust runtime");
+    skillvolution::vault::Vault::open(&db)
+        .unwrap()
+        .propose(&draft.proposal())
+        .unwrap();
+
+    let output = home
+        .skillvolution()
+        .env("SKILLVOLUTION_DB", &db)
+        .args(["system1", "install", "--from"])
+        .arg(system1_common::daemon_binary())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("vectors: 2 computed"));
+    let stored: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM vectors", [], |row| row.get(0))
+        .unwrap();
+    assert!(stored > 0);
 }
 
 #[test]

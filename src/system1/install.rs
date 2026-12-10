@@ -3,6 +3,7 @@
 
 use super::{BINARY, binary_path, shutdown_daemon};
 use crate::config;
+use crate::vault::default_database;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use skillvolution_system1::{VERSION, paths::system1_dir};
@@ -56,12 +57,40 @@ pub fn install(from: Option<&Path>, enable: bool) -> Result<()> {
     if !status.success() {
         bail!("`skillvolution-system1 fetch` failed ({status})");
     }
+    backfill(&target);
     if !enable {
         println!("System 1 is installed.");
         return Ok(());
     }
     config::set_system1_enabled(&config::config_path()?, true)?;
     println!("System 1 is installed and enabled.");
+    Ok(())
+}
+
+/// Has the daemon compute the vectors the configured vault lacks, so the first search finds
+/// them. A failure is only a warning: the daemon fills them in on its first use anyway.
+fn backfill(binary: &Path) {
+    if let Err(err) = run_backfill(binary) {
+        eprintln!("warning: could not compute the vault's vectors now: {err:#}");
+    }
+}
+
+fn run_backfill(binary: &Path) -> Result<()> {
+    let vault = default_database()?;
+    let output = Command::new(binary)
+        .arg("backfill")
+        .arg("--vault")
+        .arg(&vault)
+        .output()
+        .with_context(|| format!("run {}", binary.display()))?;
+    if !output.status.success() {
+        bail!(
+            "`skillvolution-system1 backfill` failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    print!("{}", String::from_utf8_lossy(&output.stdout));
     Ok(())
 }
 

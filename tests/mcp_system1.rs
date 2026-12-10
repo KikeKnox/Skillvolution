@@ -5,12 +5,15 @@
 mod support;
 mod system1_common;
 
+use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
 use serde_json::{Value, json};
 use skillvolution::vault::{AgentMeta, Vault};
+use skillvolution_system1::paths::socket_name;
 use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use support::{BODY, Draft};
@@ -459,4 +462,84 @@ fn a_long_query_on_the_lexical_path_is_cut_at_a_char_boundary() {
         json!({"name": "search_skills", "arguments": {"query": too_long}}),
     );
     assert_eq!(response["result"]["isError"], true);
+}
+
+/// Plays the daemon on its socket, ready at once, and returns the `score` request lines it
+/// received. Every item scores 1.0.
+fn recording_daemon() -> mpsc::Receiver<String> {
+    let socket = socket_name().unwrap();
+    let name = socket.as_os_str().to_fs_name::<GenericFilePath>().unwrap();
+    let listener = ListenerOptions::new().name(name).create_sync().unwrap();
+    let (sent, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                while stream.read_line(&mut line).is_ok_and(|read| read > 0) {
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let answer = if request.get("score").is_some() {
+                        let _ = sent.send(line.clone());
+                        let items = request["score"]["items"].as_array().unwrap();
+                        let scores: Vec<_> = items.iter().map(|i| json!([i["id"], 1.0])).collect();
+                        json!({"scores": {"scores": scores}})
+                    } else {
+                        json!({"welcome": {"version": skillvolution_system1::VERSION, "ready": true}})
+                    };
+                    writeln!(stream.get_mut(), "{answer}").unwrap();
+                    line.clear();
+                }
+            });
+        }
+    });
+    received
+}
+
+#[test]
+fn search_skills_scores_from_the_vault_without_sending_texts() {
+    let _turn = system1_common::lock_env();
+    let setup = Setup::new(true);
+    system1_common::enter(&setup.home);
+    setup.skill("full-match", "rust async runtime tokio");
+    let requests = recording_daemon();
+    let mut mcp = setup.serve();
+
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+
+    let request: Value = serde_json::from_str(&requests.recv().unwrap()).unwrap();
+    assert_eq!(
+        request["score"]["items"],
+        json!([{"id": "full-match", "version": 1}])
+    );
+    assert_eq!(request["score"]["vault"], setup.db.to_str().unwrap());
+    let items = request["score"]["items"].as_array().unwrap();
+    assert!(
+        items[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|k| k == "id" || k == "version")
+    );
+    assert!(!request.to_string().contains("hash"), "{request}");
+}
+
+#[test]
+fn a_search_right_after_publish_waits_for_the_backfill_and_scores() {
+    let setup = setup_with_four_skills();
+    let mut mcp = setup.serve();
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
+        "system1"
+    );
+
+    // No vector yet: the daemon answers NotReady and fills it in, and the search asks again.
+    setup.skill("just-published", "rust async runtime tokio");
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+    assert_eq!(
+        ids(&page, "skills"),
+        ["full-match", "just-published", "three-words", "two-words"]
+    );
 }

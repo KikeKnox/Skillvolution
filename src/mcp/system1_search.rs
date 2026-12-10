@@ -193,19 +193,13 @@ impl Server {
         Ok(best)
     }
 
-    /// What the daemon scores for each of `entries`: its id and version. An entry that can
-    /// no longer be read (deprecated since the listing) is left out.
+    /// What the daemon scores for each of `entries`: its id and version. The daemon reads the
+    /// vectors from the vault, so no text travels.
     fn items_of<'a>(&self, entries: impl Iterator<Item = &'a SkillMetadata>) -> Vec<ItemRef> {
         entries
-            .filter_map(|entry| {
-                let view = self
-                    .vault
-                    .get(&entry.id, Some(entry.version), self.project.as_deref())
-                    .ok()?;
-                Some(ItemRef {
-                    id: view.id,
-                    version: view.version,
-                })
+            .map(|entry| ItemRef {
+                id: entry.id.clone(),
+                version: entry.version,
             })
             .collect()
     }
