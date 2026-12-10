@@ -10,11 +10,12 @@ use std::{collections::HashSet, fmt::Write as _};
 
 /// Prompt retrieval limits: at most `PROMPT_TERMS` keywords of at most
 /// `MAX_TERM_BYTES` each (16 * 30 bytes plus separators stays under `search`'s
-/// 512-byte query cap), and `PROMPT_CANDIDATES` FTS hits judged. Every hit that passes
-/// is suggested, with no count cap: the model picks among them.
+/// 512-byte query cap). Search hits are read in pages of `SEARCH_PAGE` (`search`'s
+/// maximum) until they score below `RELATIVE_CUTOFF`; every hit that passes is suggested,
+/// with no count cap: the model picks among them.
 const PROMPT_TERMS: usize = 16;
 const MAX_TERM_BYTES: usize = 30;
-const PROMPT_CANDIDATES: i64 = 5;
+const SEARCH_PAGE: i64 = 100;
 /// A prompt needs this many keywords before it is searched at all: one word left
 /// after filtering ("tests", "hola") says too little about the task to suggest a skill.
 const MIN_PROMPT_TERMS: usize = 2;
@@ -218,10 +219,9 @@ fn clears_gate(keywords: &[Keyword], skill: &SkillMetadata) -> bool {
     matched_keywords >= 2 && matched_places.len() >= 2
 }
 
-/// The skills worth suggesting for `prompt`: the top `PROMPT_CANDIDATES` search hits
-/// for its keywords, in search order, that score at least `RELATIVE_CUTOFF` of the top
-/// hit and clear `clears_gate`, all of them. Empty for a prompt with fewer than
-/// `MIN_PROMPT_TERMS` keywords.
+/// The skills worth suggesting for `prompt`: every search hit for its keywords, in
+/// search order, that scores at least `RELATIVE_CUTOFF` of the top hit and clears
+/// `clears_gate`. Empty for a prompt with fewer than `MIN_PROMPT_TERMS` keywords.
 pub fn relevant_skills(
     vault: &Vault,
     project: Option<&str>,
@@ -241,16 +241,29 @@ fn gated_hits(
     if terms.len() < MIN_PROMPT_TERMS {
         return Ok(Vec::new());
     }
-    let page = vault.search(&terms.join(" "), project, PROMPT_CANDIDATES, 0)?;
+    let query = terms.join(" ");
+    // The cutoff is relative to the top search hit even when that hit fails the gate:
+    // measured against only the hits that pass, it admitted wrong suggestions.
+    let mut hits: Vec<SkillMetadata> = Vec::new();
+    loop {
+        let page = vault.search(&query, project, SEARCH_PAGE, hits.len() as i64)?;
+        hits.extend(page.skills);
+        let top = hits.first().map_or(0.0, |skill| skill.score);
+        // Hits come best first: once one falls below the cutoff, the rest do too.
+        if !page.has_more
+            || hits
+                .last()
+                .is_some_and(|hit| hit.score < RELATIVE_CUTOFF * top)
+        {
+            break;
+        }
+    }
+    let top = hits.first().map_or(0.0, |skill| skill.score);
     let keywords: Vec<Keyword> = terms
         .into_iter()
         .map(|term| Keyword::new(term, stats))
         .collect();
-    // The cutoff is relative to the top search hit even when that hit fails the gate:
-    // measured against only the hits that pass, it admitted wrong suggestions.
-    let top = page.skills.first().map_or(0.0, |skill| skill.score);
-    Ok(page
-        .skills
+    Ok(hits
         .into_iter()
         .filter(|skill| skill.score >= RELATIVE_CUTOFF * top)
         .filter(|skill| clears_gate(&keywords, skill))

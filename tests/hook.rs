@@ -885,15 +885,16 @@ fn a_skill_reported_not_applicable_is_not_suggested_but_still_searchable() {
 fn every_skill_clearing_the_gate_is_suggested() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
-    for id in ["rust-one", "rust-two", "rust-three", "rust-four"] {
-        Draft::new(id)
+    // More than the five search hits the hook once judged.
+    for i in 0..7 {
+        Draft::new(&format!("rust-lifetimes-{i}"))
             .description("Use when the borrow checker rejects a lifetime")
             .tags(&["rust"])
             .publish(&mut vault);
     }
-    // No count cap: the model picks among them.
+    // No count cap, hidden or not: the model picks among them.
     let skills = hook::relevant_skills(&vault, None, "rust lifetime errors").unwrap();
-    assert_eq!(skills.len(), 4, "{:?}", ids(&skills));
+    assert_eq!(skills.len(), 7, "{:?}", ids(&skills));
 }
 
 #[test]
