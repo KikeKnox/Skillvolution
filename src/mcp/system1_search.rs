@@ -6,7 +6,7 @@ use super::tools::SYSTEM1_QUERY_CHARS;
 use super::{SearchArgs, Server};
 use crate::hook;
 use crate::mcp_agents;
-use crate::system1::{self, ANSWER_TIME, Client, POLL};
+use crate::system1::{self, ANSWER_TIME, Client, POLL, Scored};
 use crate::vault::{Event, SkillMetadata, search_query_for_event};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -250,12 +250,14 @@ impl Server {
         let scores = loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match client.score(query, items, kind, left) {
-                Ok(Some(scores)) => break scores,
-                // The daemon cannot score yet, for instance while it fills the vectors of a
-                // skill published a moment ago: ask again while there is time, then lexical
-                // this time, same connection next time.
-                Ok(None) if Instant::now() + POLL + ANSWER_TIME < deadline => sleep(POLL),
-                Ok(None) => return None,
+                Ok(Scored::Scores(scores)) => break scores,
+                // The daemon is filling the vectors, for instance of a skill published a
+                // moment ago: ask again while there is time.
+                Ok(Scored::NotReady) if Instant::now() + POLL + ANSWER_TIME < deadline => {
+                    sleep(POLL);
+                }
+                // Lexical this time, same connection next time.
+                Ok(Scored::NotReady | Scored::Refused) => return None,
                 Err(_) => {
                     self.system1 = None;
                     return None;

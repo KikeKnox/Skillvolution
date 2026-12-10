@@ -7,7 +7,10 @@ mod support;
 mod system1_common;
 
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
-use skillvolution::{system1::Client, vault::Vault};
+use skillvolution::{
+    system1::{Client, Scored},
+    vault::Vault,
+};
 use skillvolution_system1::{
     paths::socket_name,
     protocol::{ItemRef, Kind, shown_score},
@@ -43,7 +46,8 @@ fn items() -> [ItemRef; 2] {
 fn scores(client: &mut Client, query: &str) -> Vec<(String, f64)> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        if let Some(scores) = client.score(query, &items(), Kind::Skill, TIMEOUT).unwrap() {
+        if let Scored::Scores(scores) = client.score(query, &items(), Kind::Skill, TIMEOUT).unwrap()
+        {
             return scores
                 .into_iter()
                 .map(|(id, score)| (id, shown_score(score)))
@@ -75,8 +79,10 @@ fn the_client_spawns_the_daemon_once_and_scores() {
     // The vectors are in the vault now, so the next score answers at once.
     let pasta = first
         .score("pasta", &items(), Kind::Skill, TIMEOUT)
-        .unwrap()
         .unwrap();
+    let Scored::Scores(pasta) = pasta else {
+        panic!("{pasta:?}")
+    };
     assert_eq!(shown_score(pasta[1].1), 1.0);
 
     // With the binary gone nothing can be spawned, so this only works by reusing the daemon.
@@ -84,8 +90,10 @@ fn the_client_spawns_the_daemon_once_and_scores() {
     let mut second = Client::connect_or_spawn(&vault, TIMEOUT).unwrap();
     let pasta = second
         .score("pasta", &items(), Kind::Skill, TIMEOUT)
-        .unwrap()
         .unwrap();
+    let Scored::Scores(pasta) = pasta else {
+        panic!("{pasta:?}")
+    };
     assert_eq!(shown_score(pasta[1].1), 1.0);
 }
 

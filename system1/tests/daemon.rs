@@ -196,11 +196,13 @@ fn item(id: &str) -> ItemRef {
     }
 }
 
-/// Only what the daemon reads of a vault: its identity, `current_skills` and `vectors`.
+/// Only what the daemon reads of a vault: its identity, `current_skills` and `vectors`. In
+/// WAL mode, as the main binary creates a vault.
 fn create_vault(path: &Path) {
     let conn = Connection::open(path).unwrap();
     conn.execute_batch(&format!(
-        "PRAGMA application_id = {};
+        "PRAGMA journal_mode = WAL;
+         PRAGMA application_id = {};
          PRAGMA user_version = {VAULT_SCHEMA_VERSION};
          CREATE TABLE revisions (
              id TEXT NOT NULL, version INTEGER NOT NULL, description TEXT NOT NULL,
@@ -398,6 +400,12 @@ fn the_query_never_reaches_disk() {
     let _daemon = home.serve(LONG_GRACE_MS);
     let vault = home.new_vault("vault.db");
     publish(&vault, "a", "rust async runtime");
+    // Held open throughout, so the WAL is still there to scan: SQLite deletes it when the
+    // last connection closes. A read opens the WAL on this connection.
+    let held = connect_vault(&vault);
+    let _: i64 = held
+        .query_row("SELECT COUNT(*) FROM revisions", [], |row| row.get(0))
+        .unwrap();
     let token = "zqxvirtuoso7319";
 
     let mut conn = home.connect();
@@ -405,12 +413,17 @@ fn the_query_never_reaches_disk() {
     conn.scores(&format!("rust {token} runtime"), &vault, &[item("a")]);
     assert_eq!(conn.ask(&Request::Shutdown), Response::Bye);
 
-    // The scan does find what the vault holds: the item's own text.
-    assert!(found_on_disk(&vault, b"async runtime"));
+    // The scan finds what the vault holds: the item's own text in the main file, and a row
+    // written now in the WAL.
+    publish(&vault, "b", "walcontrol4421");
     let wal = PathBuf::from(format!("{}-wal", vault.display()));
+    assert!(wal.exists());
+    assert!(found_on_disk(&wal, b"walcontrol4421"));
+    assert!(found_on_disk(&vault, b"async runtime"));
     for path in [vault.as_path(), wal.as_path(), home.system1_dir().as_path()] {
         assert!(!found_on_disk(path, token.as_bytes()), "{}", path.display());
     }
+    drop(held);
 }
 
 #[test]

@@ -391,6 +391,33 @@ fn disabling_mid_session_falls_back_to_lexical() {
 }
 
 #[test]
+fn a_daemon_that_refuses_the_vault_falls_back_to_lexical_at_once() {
+    let setup = setup_with_four_skills();
+    let mut mcp = setup.serve();
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
+        "system1"
+    );
+    // A vault of a schema this daemon was not built for: it answers `Error`, not `NotReady`.
+    let conn = rusqlite::Connection::open(&setup.db).unwrap();
+    let schema: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    conn.pragma_update(None, "user_version", schema + 1)
+        .unwrap();
+
+    let started = Instant::now();
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "lexical");
+    // Polling would take most of the 2 s budget.
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn search_agents_lists_only_scored_vault_agents() {
     let setup = Setup::new(true);
     setup.agent("reviewer", "rust async runtime tokio");

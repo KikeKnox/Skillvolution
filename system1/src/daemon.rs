@@ -237,21 +237,47 @@ impl Scoring {
     }
 
     /// Starts `vault`'s backfill on a thread of its own, unless it already runs, and returns
-    /// at once. A failure (no such vault, another schema) is only logged: the next hello or
-    /// score tries again.
+    /// at once. A failure (no such vault, another schema, even a panic) is only logged: the
+    /// next hello or score tries again.
     fn backfill(&self, vault: &Path) {
         let vault = vault.to_path_buf();
         if !self.backfilling.lock().unwrap().insert(vault.clone()) {
             return;
         }
+        let running = Running {
+            backfilling: Arc::clone(&self.backfilling),
+            vault,
+        };
         let scorer = Arc::clone(&self.scorer);
-        let backfilling = Arc::clone(&self.backfilling);
-        thread::spawn(move || {
-            if let Err(err) = scorer.backfill(&vault) {
-                eprintln!("System 1 could not fill {}: {err:#}", vault.display());
+        let spawned = thread::Builder::new().spawn(move || {
+            if let Err(err) = scorer.backfill(&running.vault) {
+                eprintln!(
+                    "System 1 could not fill {}: {err:#}",
+                    running.vault.display()
+                );
             }
-            backfilling.lock().unwrap().remove(&vault);
         });
+        // On failure the closure, and with it `running`, is dropped: the vault is free again.
+        if let Err(err) = spawned {
+            eprintln!("System 1 could not start a backfill: {err}");
+        }
+    }
+}
+
+/// Marks a vault's backfill as running until dropped, also when the backfill panics.
+struct Running {
+    backfilling: Arc<Mutex<HashSet<PathBuf>>>,
+    vault: PathBuf,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // A poisoned lock still holds the set; the entry must go either way.
+        let mut backfilling = self
+            .backfilling
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        backfilling.remove(&self.vault);
     }
 }
 
@@ -439,5 +465,50 @@ mod tests {
         assert!(backfilling(&scoring, "/a.db"));
         let scores = answer(score("/a.db"), &scoring);
         assert!(matches!(scores, Response::Scores { .. }), "{scores:?}");
+    }
+
+    /// Fails every backfill, by panicking or by returning an error.
+    struct FailingScorer {
+        panics: bool,
+        backfills: AtomicUsize,
+    }
+
+    impl ItemScorer for FailingScorer {
+        fn ready(&self) -> bool {
+            true
+        }
+
+        fn backfill(&self, _vault: &Path) -> Result<usize> {
+            self.backfills.fetch_add(1, Ordering::SeqCst);
+            if self.panics {
+                panic!("the embedder broke");
+            }
+            anyhow::bail!("no such vault")
+        }
+
+        fn score(&self, _: &str, _: &Path, _: &[ItemRef], _: Kind) -> Result<Outcome> {
+            Ok(Outcome::NotReady)
+        }
+    }
+
+    #[test]
+    fn a_failed_or_panicking_backfill_lets_the_next_one_start() {
+        for panics in [false, true] {
+            let scorer = Arc::new(FailingScorer {
+                panics,
+                backfills: AtomicUsize::new(0),
+            });
+            let scoring = Scoring::new(scorer.clone());
+            assert_eq!(answer(score("/a.db"), &scoring), Response::NotReady);
+            wait_until_filled(&scoring, "/a.db");
+            // Not left marked as running: the next score starts another.
+            assert_eq!(answer(score("/a.db"), &scoring), Response::NotReady);
+            wait_until_filled(&scoring, "/a.db");
+            assert_eq!(
+                scorer.backfills.load(Ordering::SeqCst),
+                2,
+                "panics: {panics}"
+            );
+        }
     }
 }

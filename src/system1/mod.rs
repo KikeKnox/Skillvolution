@@ -185,17 +185,15 @@ impl Client {
         Ok(true)
     }
 
-    /// Scores `items` of the vault against `query` with the head of `kind`: one
-    /// `(id, score)` per distinct id, in order of first appearance. `None` when the daemon
-    /// answered but cannot score now (its model is not loaded, or it is still filling the
-    /// vault's vectors): the connection stays usable.
+    /// Scores `items` of the vault against `query` with the head of `kind`. Whatever the
+    /// daemon answers, the connection stays usable; an `Err` means it did not answer.
     pub fn score(
         &mut self,
         query: &str,
         items: &[ItemRef],
         kind: Kind,
         timeout: Duration,
-    ) -> Result<Option<Vec<(String, f32)>>> {
+    ) -> Result<Scored> {
         let deadline = Instant::now() + timeout;
         let request = Request::Score {
             query: query.into(),
@@ -204,8 +202,9 @@ impl Client {
             items: items.to_vec(),
         };
         match self.ask(&request, deadline)? {
-            Response::Scores { scores } => Ok(Some(scores)),
-            Response::NotReady | Response::Error { .. } => Ok(None),
+            Response::Scores { scores } => Ok(Scored::Scores(scores)),
+            Response::NotReady => Ok(Scored::NotReady),
+            Response::Error { .. } => Ok(Scored::Refused),
             other => bail!("unexpected answer to score: {other:?}"),
         }
     }
@@ -225,6 +224,17 @@ impl Client {
         self.stream = Some(stream);
         response
     }
+}
+
+/// The daemon's answer to a score.
+#[derive(Debug, PartialEq)]
+pub enum Scored {
+    /// `(id, score)` per distinct id, in order of first appearance.
+    Scores(Vec<(String, f32)>),
+    /// It is still filling the vault's vectors: asking again soon can work.
+    NotReady,
+    /// It cannot score this (model not loaded, vault refused): asking again will not help.
+    Refused,
 }
 
 /// Sends `line` and reads the one-line answer.
