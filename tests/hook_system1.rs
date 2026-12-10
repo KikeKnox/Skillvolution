@@ -21,11 +21,11 @@ use std::{
 use support::{Draft, StoredEvent, events};
 use system1_common::Home;
 
-/// Small waits, so every fallback stays fast.
-const HELLO_WAIT_MS: u64 = 100;
-const HOOK_SCORE_WAIT_MS: u64 = 150;
-/// What a fallback may take beyond its wait: starting the hook and the lexical search.
-const SLACK: Duration = Duration::from_millis(50);
+/// Small waits, so every fallback stays fast, yet each longer than starting the hook and
+/// running the lexical search on a slow CI machine: a fallback is timed against its wait, and
+/// waiting twice must not fit.
+const HELLO_WAIT_MS: u64 = 250;
+const HOOK_SCORE_WAIT_MS: u64 = 300;
 
 /// A private HOME with System 1 installed and enabled with the small waits, and a vault.
 struct Setup {
@@ -172,6 +172,8 @@ fn lines(context: &str) -> Vec<&str> {
 
 #[test]
 fn system1_suggestions_are_all_above_threshold_with_scores() {
+    // Not beside the timed tests: a busy machine would slow their hooks.
+    let _env = system1_common::lock_env();
     let setup = Setup::with_seven_skills();
     setup.serve();
 
@@ -209,6 +211,8 @@ fn system1_suggestions_are_all_above_threshold_with_scores() {
 
 #[test]
 fn a_net_failing_skill_is_not_suggested() {
+    // Not beside the timed tests: a busy machine would slow their hooks.
+    let _env = system1_common::lock_env();
     let setup = Setup::with_seven_skills();
     let vault = Vault::open(&setup.db).unwrap();
     for project in ["proja", "projb"] {
@@ -294,51 +298,80 @@ fn in_home<T>(case: impl FnOnce(&Setup) -> T) -> T {
     case(&setup)
 }
 
+/// A daemon the hook cannot use, and the most the hook may take to fall back from it.
+struct Fallback {
+    name: &'static str,
+    /// `None`: no daemon at all.
+    daemon: Option<Script>,
+    /// One wait plus the hook's own time stays under it; waiting twice would not.
+    bound: Duration,
+    /// Score requests the daemon gets: the hook asks once and never again.
+    scores_asked: usize,
+}
+
 #[test]
 fn not_running_hung_not_ready_slow_and_not_ready_scores_fall_back_to_lexical() {
     let hello = Duration::from_millis(HELLO_WAIT_MS);
     let score = Duration::from_millis(HOOK_SCORE_WAIT_MS);
-    let cases: [(&str, Duration, Option<Script>); 5] = [
-        ("not running", hello, None),
-        ("hung", hello, Some(|_| None)),
-        ("model not ready", hello, Some(|_| Some(welcome(false)))),
-        (
-            "slow score",
-            score,
-            Some(|request| {
+    let cases = [
+        Fallback {
+            name: "not running",
+            daemon: None,
+            bound: hello,
+            scores_asked: 0,
+        },
+        Fallback {
+            name: "hung",
+            daemon: Some(|_| None),
+            bound: 2 * hello,
+            scores_asked: 0,
+        },
+        Fallback {
+            name: "model not ready",
+            daemon: Some(|_| Some(welcome(false))),
+            bound: hello,
+            scores_asked: 0,
+        },
+        Fallback {
+            name: "slow score",
+            daemon: Some(|request| {
                 if request.get("hello").is_some() {
                     return Some(welcome(true));
                 }
-                sleep(Duration::from_millis(HOOK_SCORE_WAIT_MS * 3));
+                sleep(Duration::from_millis(HOOK_SCORE_WAIT_MS * 5));
                 Some(all_match(request))
             }),
-        ),
-        (
-            "vectors not ready",
-            hello,
-            Some(|request| {
+            bound: 2 * score,
+            scores_asked: 1,
+        },
+        Fallback {
+            name: "vectors not ready",
+            daemon: Some(|request| {
                 Some(if request.get("hello").is_some() {
                     welcome(true)
                 } else {
                     json!("not_ready")
                 })
             }),
-        ),
+            bound: score,
+            scores_asked: 1,
+        },
     ];
-    for (case, wait, daemon) in cases {
+    for case in cases {
         in_home(|setup| {
-            if let Some(answer) = daemon {
-                scripted_daemon(answer);
-            }
+            let requests = case.daemon.map(scripted_daemon);
             let (context, elapsed) = setup.hook(RUST_PROMPT);
-            assert!(elapsed <= wait + SLACK, "{case}: took {elapsed:?}");
+            let name = case.name;
+            assert!(elapsed < case.bound, "{name}: took {elapsed:?}");
+            let asked = requests.map_or(0, |requests| requests.try_iter().count());
+            assert_eq!(asked, case.scores_asked, "{name}");
             assert_eq!(
                 setup.last_suggest_event().data["engine"],
                 "lexical",
-                "{case}"
+                "{name}"
             );
             if let Some(context) = context {
-                assert!(!context.contains("(score "), "{case}: {context}");
+                assert!(!context.contains("(score "), "{name}: {context}");
             }
         });
     }
@@ -359,7 +392,7 @@ fn a_huge_prompt_is_capped_and_answered_in_time() {
 
         let (context, elapsed) = setup.hook(&prompt);
         assert!(
-            elapsed <= Duration::from_millis(HOOK_SCORE_WAIT_MS) + SLACK,
+            elapsed < Duration::from_millis(HOOK_SCORE_WAIT_MS),
             "took {elapsed:?}"
         );
         assert_eq!(lines(&context.unwrap()).len(), 7);
@@ -372,6 +405,8 @@ fn a_huge_prompt_is_capped_and_answered_in_time() {
 
 #[test]
 fn the_suggest_event_names_the_engine_and_not_the_prompt() {
+    // Not beside the timed tests: a busy machine would slow their hooks.
+    let _env = system1_common::lock_env();
     let setup = Setup::with_seven_skills();
     setup.serve();
 
