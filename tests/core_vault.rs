@@ -2230,5 +2230,9 @@ fn purging_a_skill_removes_its_vectors() {
 #[test]
 fn the_vault_reports_the_path_it_opened() {
     let (dir, vault) = open();
-    assert_eq!(vault.path(), dir.path().join("skills.db"));
+    // Resolved: SQLite follows symbolic links, as macOS's /var to /private/var.
+    assert_eq!(
+        vault.path().canonicalize().unwrap(),
+        dir.path().join("skills.db").canonicalize().unwrap()
+    );
 }

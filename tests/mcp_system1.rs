@@ -11,7 +11,7 @@ use skillvolution::vault::{AgentMeta, Vault};
 use skillvolution_system1::paths::socket_name;
 use std::{
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -513,7 +513,12 @@ fn search_skills_scores_from_the_vault_without_sending_texts() {
         request["score"]["items"],
         json!([{"id": "full-match", "version": 1}])
     );
-    assert_eq!(request["score"]["vault"], setup.db.to_str().unwrap());
+    // Resolved: SQLite follows symbolic links, as macOS's /var to /private/var.
+    let vault = Path::new(request["score"]["vault"].as_str().unwrap());
+    assert_eq!(
+        vault.canonicalize().unwrap(),
+        setup.db.canonicalize().unwrap()
+    );
     let items = request["score"]["items"].as_array().unwrap();
     assert!(
         items[0]
