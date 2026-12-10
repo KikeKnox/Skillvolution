@@ -3,7 +3,7 @@
 
 use super::{BINARY, binary_path, shutdown_daemon};
 use crate::config;
-use crate::vault::default_database;
+use crate::vault::Vault;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use skillvolution_system1::{VERSION, paths::system1_dir};
@@ -27,8 +27,8 @@ const RETRY: Duration = Duration::from_millis(100);
 const RETRIES: u32 = 30;
 
 /// Installs the daemon binary, from `from` or from this version's release, has it download
-/// and verify the model, and enables System 1 if `enable`.
-pub fn install(from: Option<&Path>, enable: bool) -> Result<()> {
+/// and verify the model, computes the vectors of `vault`, and enables System 1 if `enable`.
+pub fn install(from: Option<&Path>, enable: bool, vault: &Path) -> Result<()> {
     let target = binary_path()?;
     let dir = target.parent().expect("the binary path has a parent");
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -57,7 +57,7 @@ pub fn install(from: Option<&Path>, enable: bool) -> Result<()> {
     if !status.success() {
         bail!("`skillvolution-system1 fetch` failed ({status})");
     }
-    backfill(&target);
+    backfill(&target, vault);
     if !enable {
         println!("System 1 is installed.");
         return Ok(());
@@ -67,20 +67,28 @@ pub fn install(from: Option<&Path>, enable: bool) -> Result<()> {
     Ok(())
 }
 
-/// Has the daemon compute the vectors the configured vault lacks, so the first search finds
-/// them. A failure is only a warning: the daemon fills them in on its first use anyway.
-fn backfill(binary: &Path) {
-    if let Err(err) = run_backfill(binary) {
+/// Has the daemon compute the vectors `vault` lacks, so the first search finds them. No vault
+/// yet, nothing to compute. A failure is only a warning: the daemon fills them in on its
+/// first use anyway.
+fn backfill(binary: &Path, vault: &Path) {
+    if !vault.exists() {
+        return;
+    }
+    if let Err(err) = run_backfill(binary, vault) {
         eprintln!("warning: could not compute the vault's vectors now: {err:#}");
     }
 }
 
-fn run_backfill(binary: &Path) -> Result<()> {
-    let vault = default_database()?;
+fn run_backfill(binary: &Path, vault: &Path) -> Result<()> {
+    // The daemon only accepts the schema it was built for, and only the main binary
+    // migrates: after `update`, the vault is still at the old release's schema.
+    Vault::open(vault).with_context(|| format!("open {}", vault.display()))?;
+    // The daemon's output only shows once it is done.
+    println!("Computing vectors for the vault's skills...");
     let output = Command::new(binary)
         .arg("backfill")
         .arg("--vault")
-        .arg(&vault)
+        .arg(vault)
         .output()
         .with_context(|| format!("run {}", binary.display()))?;
     if !output.status.success() {

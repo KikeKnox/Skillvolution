@@ -132,7 +132,9 @@ fn main() -> Result<()> {
             System1Command::Install {
                 from,
                 keep_enabled_state,
-            } => system1::install::install(from.as_deref(), !keep_enabled_state)?,
+            } => {
+                system1::install::install(from.as_deref(), !keep_enabled_state, &db_path(&cli.db)?)?
+            }
             System1Command::Remove => system1::install::remove()?,
             System1Command::Enable => system1::enable()?,
             System1Command::Disable => system1::disable()?,

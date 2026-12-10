@@ -58,6 +58,94 @@ fn install_backfills_the_configured_vault() {
     assert!(stored > 0);
 }
 
+/// What `update` from 0.7.3 leaves: a vault the old binary opened, still at schema 10, and
+/// the new binary's install, told the vault with `--db`.
+#[test]
+fn install_migrates_an_old_vault_named_by_db_before_backfilling() {
+    let home = Home::new();
+    let db = home.path().join("vault.db");
+    let draft = support::Draft::new("a")
+        .description("rust runtime")
+        .content("rust runtime");
+    skillvolution::vault::Vault::open(&db)
+        .unwrap()
+        .propose(&draft.proposal())
+        .unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("DROP TABLE vectors").unwrap();
+    conn.pragma_update(None, "user_version", 10).unwrap();
+    drop(conn);
+
+    let output = home
+        .skillvolution()
+        .arg("--db")
+        .arg(&db)
+        .args(["system1", "install", "--from"])
+        .arg(system1_common::daemon_binary())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Computing vectors for the vault's skills..."));
+    assert!(stdout.contains("vectors: 2 computed"), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let stored: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM vectors", [], |row| row.get(0))
+        .unwrap();
+    assert!(stored > 0);
+}
+
+#[test]
+fn install_without_a_vault_skips_the_backfill_and_creates_none() {
+    let home = Home::new();
+    let db = home.path().join("missing.db");
+
+    let output = home
+        .skillvolution()
+        .arg("--db")
+        .arg(&db)
+        .args(["system1", "install", "--from"])
+        .arg(system1_common::daemon_binary())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Computing vectors"));
+    assert!(!db.exists());
+}
+
+#[test]
+fn a_failed_backfill_is_a_warning_and_install_succeeds() {
+    let home = Home::new();
+    let db = home.path().join("vault.db");
+    drop(skillvolution::vault::Vault::open(&db).unwrap());
+    // A vault from a newer release: this binary cannot open it, so it cannot backfill it.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+
+    let output = home
+        .skillvolution()
+        .arg("--db")
+        .arg(&db)
+        .args(["system1", "install", "--from"])
+        .arg(system1_common::daemon_binary())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: could not compute the vault's vectors now"),
+        "{stderr}"
+    );
+    assert!(home.config().contains("enabled = true"));
+}
+
 #[test]
 fn disable_keeps_the_files_and_enable_restores() {
     let home = Home::new();
