@@ -2,7 +2,6 @@ mod clients;
 mod reminder;
 mod session;
 mod suggest;
-mod synonyms;
 
 pub use clients::{
     devin_approve, devin_session_end, devin_session_start, devin_stop, devin_stop_as,

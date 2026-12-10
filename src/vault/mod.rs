@@ -4,6 +4,7 @@ mod client_version;
 mod events;
 mod location;
 mod outcomes;
+mod porter;
 mod promotion;
 mod revisions;
 mod schema;
@@ -26,7 +27,7 @@ pub use promotion::{
 };
 pub use revisions::{Proposal, Revision, SkillView, kind_conflict};
 pub(crate) use schema::{application_id, schema_version};
-pub use search::{SearchPage, SkillMetadata};
+pub use search::{SearchPage, SkillMetadata, VocabStats};
 pub use telemetry::{DEFAULT_SINCE, EventRecord, History, SubjectHistory, UsageReport};
 pub use transfer::{ImportReport, PurgeReport};
 pub use validate::{agent_problems, section_problems, skill_problems, validate_id};

@@ -490,39 +490,201 @@ fn session_start_mentions_per_request_suggestions_and_skill_acquisition() {
 
 // --- prompt retrieval: keywords and the relevance gate -----------------------
 
-#[test]
-fn keywords_drop_english_and_spanish_stopwords() {
-    assert_eq!(
-        hook::keywords("How do I fix the flaky cargo tests in this repo, please?"),
-        ["fix", "flaky", "cargo", "tests", "repo"]
-    );
-    assert_eq!(
-        hook::keywords("¿Cómo puedo arreglar los tests de cargo para este proyecto?"),
-        ["arreglar", "tests", "cargo", "proyecto"]
-    );
-    // "Use when" opens every skill description, so it must never be a keyword.
-    assert!(hook::keywords("use it when you want").is_empty());
+/// The vocabulary statistics of `vault`.
+fn stats_of(vault: &Vault) -> skillvolution::vault::VocabStats {
+    vault.vocab_stats().unwrap()
+}
+
+/// A vault big enough for every frequency filter: 20 skills that all say "widget" and
+/// "breaks", the first five also "cache", the first one also "rebalance", and each its own
+/// topic word, in its id, tag, and description.
+fn statistics_vault(dir: &Path) -> Vault {
+    let mut vault = Vault::open(&dir.join("skills.db")).unwrap();
+    let topics = [
+        "kafka",
+        "redis",
+        "nginx",
+        "terraform",
+        "ansible",
+        "grafana",
+        "jenkins",
+        "postgres",
+        "mongodb",
+        "rabbitmq",
+        "elastic",
+        "prometheus",
+        "vagrant",
+        "consul",
+        "nomad",
+        "helm",
+        "istio",
+        "envoy",
+        "traefik",
+        "zipkin",
+    ];
+    for (i, topic) in topics.iter().enumerate() {
+        let cache = if i < 5 { " cache" } else { "" };
+        let rebalance = if i == 0 { " on rebalance" } else { "" };
+        Draft::new(&format!("{topic}-widget"))
+            .description(&format!(
+                "Use when the {topic} widget{cache} breaks{rebalance}"
+            ))
+            .tags(&[topic])
+            .publish(&mut vault);
+    }
+    vault
 }
 
 #[test]
-fn keywords_drop_short_tokens_and_repeats_and_fold_case_and_accents() {
+fn frequent_vault_terms_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = statistics_vault(dir.path());
+    let stats = stats_of(&vault);
+    // "use", "when", "the", "widget", "breaks" and "for" are in every skill;
+    // "zookeeper" is in none.
     assert_eq!(
-        hook::keywords("to be ok: API api Api, Configuración configuracion"),
-        ["api", "configuracion"]
+        hook::keywords("use when the kafka widget breaks for zookeeper", &stats),
+        ["kafka", "zookeeper"]
     );
-    // A token longer than any useful word (a hash, say) is dropped too.
+    // Stemmed like the index: "breaking" is "break", a term of every skill.
     assert_eq!(
-        hook::keywords(&format!("{} cargo", "f".repeat(64))),
-        ["cargo"]
+        hook::keywords("the kafka widget breaking for zookeeper", &stats),
+        ["kafka", "zookeeper"]
     );
 }
 
 #[test]
-fn keywords_keep_two_letter_technical_terms() {
+fn common_terms_do_not_count_toward_the_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = statistics_vault(dir.path());
+    // "cache" is in a quarter of the skills: it still goes to search...
     assert_eq!(
-        hook::keywords("fix the CI and Go db, to JS"),
-        ["fix", "ci", "go", "db", "js"]
+        hook::keywords("kafka cache", &stats_of(&vault)),
+        ["kafka", "cache"]
     );
+    // ...but says too little to count as the second keyword, where a rare word does.
+    assert!(
+        hook::relevant_skills(&vault, None, "kafka cache")
+            .unwrap()
+            .is_empty()
+    );
+    let skills = hook::relevant_skills(&vault, None, "kafka rebalance").unwrap();
+    assert_eq!(ids(&skills), ["kafka-widget"]);
+}
+
+#[test]
+fn a_two_letter_term_is_kept_only_if_the_vault_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
+    Draft::new("ci-caching")
+        .description("Use when CI builds miss their cache")
+        .tags(&["ci", "db"])
+        .publish(&mut vault);
+    assert_eq!(
+        hook::keywords("CI db Go JS", &stats_of(&vault)),
+        ["ci", "db"]
+    );
+}
+
+#[test]
+fn a_prompt_outside_the_vault_language_gets_no_lexical_suggestion() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = statistics_vault(dir.path());
+    // Three of its eleven words are vault terms, too few to read it as the vault's
+    // language, although "kafka" and "rebalance" would clear the gate.
+    let prompt =
+        "el widget de kafka se rompe siempre al hacer rebalance cada vez que reinicio el servidor";
+    assert!(hook::keywords(prompt, &stats_of(&vault)).is_empty());
+    assert!(
+        hook::relevant_skills(&vault, None, prompt)
+            .unwrap()
+            .is_empty()
+    );
+    let skills =
+        hook::relevant_skills(&vault, None, "the kafka widget breaks on every rebalance").unwrap();
+    assert_eq!(ids(&skills), ["kafka-widget"]);
+}
+
+#[test]
+fn a_tiny_vault_skips_the_frequency_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let tiny = retrieval_vault(dir.path());
+    // Three skills say nothing about which words are filler: "use", "when" and "the"
+    // stay keywords...
+    let prompt = "use when the kafka cache";
+    assert_eq!(
+        hook::keywords(prompt, &stats_of(&tiny)),
+        ["use", "when", "the", "kafka", "cache"]
+    );
+    // ...where a vault big enough for the statistics drops them.
+    let big = tempfile::tempdir().unwrap();
+    let big = statistics_vault(big.path());
+    assert_eq!(hook::keywords(prompt, &stats_of(&big)), ["kafka", "cache"]);
+}
+
+#[test]
+fn no_word_list_constants_remain() {
+    let mut lists = Vec::new();
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hook")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                lists.extend(
+                    word_lists(&source)
+                        .into_iter()
+                        .map(|name| format!("{}: {name}", path.display())),
+                );
+            }
+        }
+    }
+    assert!(lists.is_empty(), "hand-kept word lists: {lists:?}");
+}
+
+/// The names of the `const`s in `source` that hold a word list: an array of 10 or more
+/// string literals, or a string of 10 or more words without sentence punctuation (prose,
+/// such as a reminder text, is not a list).
+fn word_lists(source: &str) -> Vec<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut lists = Vec::new();
+    for (start, line) in lines.iter().enumerate() {
+        let Some((_, declaration)) = line
+            .trim_start()
+            .split_once("const ")
+            .filter(|(visibility, _)| visibility.is_empty() || visibility.starts_with("pub"))
+        else {
+            continue;
+        };
+        let name: String = declaration
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        // A declaration runs to the first line ending in ';' (an array type has one inside).
+        let end = (start..lines.len())
+            .find(|&i| lines[i].trim_end().ends_with(';'))
+            .unwrap_or(lines.len() - 1);
+        let statement = lines[start..=end].join("\n");
+        let Some((_, value)) = statement.split_once('=') else {
+            continue;
+        };
+        let literals: Vec<&str> = value.split('"').skip(1).step_by(2).collect();
+        let words = |text: &str| {
+            text.split_whitespace()
+                .filter(|word| word.chars().any(char::is_alphabetic))
+                .count()
+        };
+        let is_list = literals.len() >= 10
+            || literals.iter().any(|literal| {
+                !literal.contains(['.', ',', ':', '?', '!']) && words(literal) >= 10
+            });
+        if is_list {
+            lists.push(name);
+        }
+    }
+    lists
 }
 
 #[test]
@@ -545,9 +707,26 @@ fn a_two_letter_tag_is_suggested_but_never_as_a_prefix() {
 }
 
 #[test]
+fn keywords_drop_short_tokens_and_repeats_and_fold_case_and_accents() {
+    let dir = tempfile::tempdir().unwrap();
+    let stats = stats_of(&Vault::open(&dir.path().join("skills.db")).unwrap());
+    assert_eq!(
+        hook::keywords("to be ok: API api Api, Configuración configuracion", &stats),
+        ["api", "configuracion"]
+    );
+    // A token longer than any useful word (a hash, say) is dropped too.
+    assert_eq!(
+        hook::keywords(&format!("{} cargo", "f".repeat(64)), &stats),
+        ["cargo"]
+    );
+}
+
+#[test]
 fn keywords_are_capped_in_first_seen_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let stats = stats_of(&Vault::open(&dir.path().join("skills.db")).unwrap());
     let prompt: Vec<String> = (0..40).map(|i| format!("word{i}")).collect();
-    let terms = hook::keywords(&prompt.join(" "));
+    let terms = hook::keywords(&prompt.join(" "), &stats);
     assert_eq!(terms.len(), 16);
     assert_eq!(terms, prompt[..16]);
 }
@@ -582,9 +761,6 @@ fn a_relevant_prompt_suggests_the_matching_skill_first() {
     let skills =
         hook::relevant_skills(&vault, None, "my cargo tests time out, are they flaky?").unwrap();
     assert_eq!(ids(&skills), ["cargo-flaky-tests"]);
-    // The same request in Spanish matches all the same: "fallan" reads as "fail".
-    let skills = hook::relevant_skills(&vault, None, "los tests de cargo fallan a veces").unwrap();
-    assert_eq!(ids(&skills)[0], "cargo-flaky-tests");
 }
 
 #[test]
@@ -706,7 +882,7 @@ fn a_skill_reported_not_applicable_is_not_suggested_but_still_searchable() {
 }
 
 #[test]
-fn at_most_three_skills_are_suggested() {
+fn every_skill_clearing_the_gate_is_suggested() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
     for id in ["rust-one", "rust-two", "rust-three", "rust-four"] {
@@ -715,8 +891,9 @@ fn at_most_three_skills_are_suggested() {
             .tags(&["rust"])
             .publish(&mut vault);
     }
+    // No count cap: the model picks among them.
     let skills = hook::relevant_skills(&vault, None, "rust lifetime errors").unwrap();
-    assert_eq!(skills.len(), 3, "{:?}", ids(&skills));
+    assert_eq!(skills.len(), 4, "{:?}", ids(&skills));
 }
 
 #[test]
@@ -1474,7 +1651,7 @@ fn a_compound_tag_or_hyphenated_id_counts_as_one_match() {
     assert_eq!(ids(&skills), ["spreadsheet-fills"]);
     let skills = hook::relevant_skills(&vault, None, "kafka offsets stall").unwrap();
     assert_eq!(ids(&skills), ["kafka-consumer-lag"]);
-    // Spanish "forma" (a filler word) never reaches the tag word "format".
+    // Spanish "forma" prefixes the tag word "format", but alone it is one match.
     let prompt = "subir skills de forma manual con un comando";
     assert!(
         hook::relevant_skills(&vault, None, prompt)
@@ -1484,14 +1661,19 @@ fn a_compound_tag_or_hyphenated_id_counts_as_one_match() {
 }
 
 #[test]
-fn generic_developer_words_never_count_toward_the_gate() {
+fn spanish_prompts_no_longer_reach_english_skills() {
     let dir = tempfile::tempdir().unwrap();
-    let vault = retrieval_vault(dir.path());
-    // "tests" is a whole word of cargo-flaky-tests' id, and "test" of its
-    // description, but neither says which procedure applies; nor does "fix" or "run".
+    let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
+    Draft::new("container-restart-loop")
+        .description("Use when a container keeps restarting after a deploy")
+        .tags(&["docker"])
+        .publish(&mut vault);
+    // No word in common with the skill, and no dictionary to translate one: without
+    // System 1 a Spanish prompt gets no lexical suggestion (the model searches in English).
     for prompt in [
-        "fix the test so the tests run",
-        "write a test file for cargo",
+        "el contenedor se reinicia tras el despliegue",
+        "los contenedores se reinician al desplegar",
+        "reiniciando contenedores",
     ] {
         assert!(
             hook::relevant_skills(&vault, None, prompt)
@@ -1500,57 +1682,6 @@ fn generic_developer_words_never_count_toward_the_gate() {
             "{prompt}"
         );
     }
-    // Two specific words still clear the gate, generic ones alongside or not.
-    let skills = hook::relevant_skills(&vault, None, "fix the flaky cargo tests").unwrap();
-    assert_eq!(ids(&skills), ["cargo-flaky-tests"]);
-}
-
-#[test]
-fn spanish_prompts_reach_english_skills_through_the_dictionary() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
-    Draft::new("container-restart-loop")
-        .description("Use when a container keeps restarting after a deploy")
-        .tags(&["docker"])
-        .publish(&mut vault);
-    // No word in common with the skill: "contenedor", "reinicia", and "despliegue"
-    // translate to container, restart, and deploy, inflected forms included.
-    for prompt in [
-        "el contenedor se reinicia tras el despliegue",
-        "los contenedores se reinician al desplegar",
-        "reiniciando contenedores",
-    ] {
-        assert_eq!(
-            ids(&hook::relevant_skills(&vault, None, prompt).unwrap()),
-            ["container-restart-loop"],
-            "{prompt}"
-        );
-    }
-    // The keywords themselves stay as typed; translation happens on lookup.
-    assert_eq!(
-        hook::keywords("el contenedor se reinicia"),
-        ["contenedor", "reinicia"]
-    );
-}
-
-#[test]
-fn a_translated_spanish_word_no_longer_prefix_matches_english() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
-    Draft::new("generation-parent-sync")
-        .description("Use when the parent generation drifts")
-        .publish(&mut vault);
-    // "genera" (generates) used to prefix "generation" and "pare" (stops) "parent";
-    // translated, they are "generate" and "stop", whole words only.
-    let prompt = "genera esto y que pare";
-    assert!(
-        hook::relevant_skills(&vault, None, prompt)
-            .unwrap()
-            .is_empty()
-    );
-    // An untranslated English prompt still matches by prefix.
-    let skills = hook::relevant_skills(&vault, None, "parent generation drift").unwrap();
-    assert_eq!(ids(&skills), ["generation-parent-sync"]);
 }
 
 #[test]
@@ -1568,7 +1699,12 @@ fn weak_matches_far_below_the_best_one_are_not_suggested() {
     // the migration skill matches the gist of the prompt.
     let prompt = "postgres migration locks a large table";
     let candidates = vault
-        .search(&hook::keywords(prompt).join(" "), None, 5, 0)
+        .search(
+            &hook::keywords(prompt, &stats_of(&vault)).join(" "),
+            None,
+            5,
+            0,
+        )
         .unwrap();
     assert_eq!(
         ids(&candidates.skills),

@@ -1,6 +1,7 @@
-use super::{Vault, split_tags};
+use super::{Vault, porter, split_tags};
 use anyhow::{Result, ensure};
 use rusqlite::named_params;
+use std::collections::HashMap;
 
 /// Visible from `:project`, of `:kind` (`skill` or `agent`): agents never show
 /// up in skill search, the catalog, or prompt suggestions.
@@ -48,6 +49,22 @@ pub struct SearchPage {
     pub skills: Vec<SkillMetadata>,
     pub total: i64,
     pub has_more: bool,
+}
+
+/// How many skills of the search index contain each term, for the prompt hook's filters.
+#[derive(Debug)]
+pub struct VocabStats {
+    /// Skills in the index.
+    pub skills: usize,
+    /// Porter stem -> skills containing it.
+    pub df: HashMap<String, usize>,
+}
+
+impl VocabStats {
+    /// How many skills contain `word` (lowercase, diacritics folded) as the index stems it.
+    pub fn skills_with(&self, word: &str) -> usize {
+        self.df.get(&porter::stem(word)).copied().unwrap_or(0)
+    }
 }
 
 /// Reads a metadata row (its score included) plus the `COUNT(*) OVER ()` total
@@ -131,6 +148,31 @@ impl Vault {
                 return Ok(all);
             }
         }
+    }
+
+    /// The vocabulary statistics of the search index, read through an `fts5vocab` table
+    /// created in `temp` (per connection, so the vault file is never written). They cover
+    /// the whole index, deprecated skills and other projects' scoped ones included:
+    /// counting only the visible skills would need the `instance` vocabulary, a scan of
+    /// every token, and those few skills barely move a fraction.
+    pub fn vocab_stats(&self) -> Result<VocabStats> {
+        self.conn.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS temp.skills_vocab
+             USING fts5vocab(main, skills_fts, row)",
+            [],
+        )?;
+        let skills: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM skills_fts", [], |row| row.get(0))?;
+        let df = self
+            .conn
+            .prepare_cached("SELECT term, doc FROM temp.skills_vocab")?
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(VocabStats {
+            skills: skills as usize,
+            df,
+        })
     }
 
     /// Searches the entries of `kind` (`skill` or `agent`). Agents are not in the FTS index,

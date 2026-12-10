@@ -1,8 +1,7 @@
 use super::clients::session_of;
-use super::synonyms::translate;
 use crate::{
     clients::ClientKind,
-    vault::{Event, SkillMetadata, Vault},
+    vault::{Event, SkillMetadata, Vault, VocabStats},
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -11,11 +10,11 @@ use std::{collections::HashSet, fmt::Write as _};
 
 /// Prompt retrieval limits: at most `PROMPT_TERMS` keywords of at most
 /// `MAX_TERM_BYTES` each (16 * 30 bytes plus separators stays under `search`'s
-/// 512-byte query cap), `PROMPT_CANDIDATES` FTS hits judged, `PROMPT_MATCHES` kept.
+/// 512-byte query cap), and `PROMPT_CANDIDATES` FTS hits judged. Every hit that passes
+/// is suggested, with no count cap: the model picks among them.
 const PROMPT_TERMS: usize = 16;
 const MAX_TERM_BYTES: usize = 30;
 const PROMPT_CANDIDATES: i64 = 5;
-const PROMPT_MATCHES: usize = 3;
 /// A prompt needs this many keywords before it is searched at all: one word left
 /// after filtering ("tests", "hola") says too little about the task to suggest a skill.
 const MIN_PROMPT_TERMS: usize = 2;
@@ -29,43 +28,22 @@ const MAX_NET_FAILURES: i64 = 2;
 /// an explicit search still finds it.
 const MAX_NET_NOT_APPLICABLE: i64 = 2;
 
-/// Two-letter technical terms (folded) that `keywords` keeps although shorter than 3
-/// characters; they match whole words only, never as prefixes.
-const SHORT_TERMS: [&str; 15] = [
-    "ci", "cd", "go", "js", "ts", "ui", "ux", "db", "os", "vm", "ai", "ml", "qa", "pr", "io",
-];
-
-/// Words that carry no task meaning, English then Spanish (users prompt in both),
-/// whitespace-separated, already lowercased and stripped of diacritics the way `fold`
-/// leaves a token. Words shorter than 3 characters are dropped separately (bar
-/// `SHORT_TERMS`), so they need no entry here. "use" and "when" matter most: every skill description starts with
-/// "Use when", so either one would otherwise match the whole vault.
-const STOPWORDS: &str = "\
-about above after again all also and any anything are aren because been before \
-being below between both but can cannot could couldn did didn does doesn doing \
-don done down during each else even every everything few for from further get \
-gets getting give got had has hasn have haven having hello help her here hers \
-herself hey him himself his how into isn its itself just know let lets like \
-look make may might more most much must myself need needs new not now off once \
-one only other our ours ourselves out over own please put really same see she \
-should shouldn some something still such sure take than thank thanks that the \
-their theirs them themselves then there these they thing things this those \
-through too try under until upon use used uses using very want wants was wasn \
-way well were weren what when where which while who whom why will with within \
-without won would wouldn yes yet you your yours yourself yourselves \
-ahora algo alguien alguna algunas alguno algunos ante antes aqui asi aun aunque \
-ayuda ayudame ayudar bien cada casi como con contra cosa cosas cual cuales \
-cuando cuanto dame deberia deja dejan del desde despues dime donde dos durante \
-ella ellas ellos entonces entre era eres esa esas ese eso esos esta estaba estan \
-estar estas este esto estos estoy favor forma fue gracias haber hace hacer hacia \
-hago hasta hay haz hola igual igualmente las les los luego mal manera mas \
-mientras mio mis misma mismo monton mucha muchas mucho muchos muy nada nadie \
-necesita necesito ningun ninguna ninguno nos nosotros nuestra nuestro nunca otra \
-otras otro otros para parece pasa pero poco podria por porque puede puedes puedo \
-pues que queda quedan quien quienes quiere quieres quiero quisiera sea segun ser \
-sido siempre sigo sigue sin sino sobre solo son sus suya suyo tal tambien tan \
-tanto tengo tiene tienes toda todas todavia todo todos tras tres tus tuyo una \
-unas uno unos usa usar uso varias varios veces vez vosotros";
+/// Filters from the vault's own vocabulary (`VocabStats`), in place of hand-kept word
+/// lists, chosen on the calibration set for the best English recall at no more false
+/// positives than the lists had (docs/plans/2026-12-10-system1-hook-results.md).
+/// A prompt word in at least `STOP_FRACTION` of the skills is filler ("the", "when", "use":
+/// every description starts "Use when") and is dropped. One in at least
+/// `GENERIC_FRACTION` ("fix", "test") still goes to search, which weighs it by rarity, but
+/// never counts toward `clears_gate`: nearly every skill could claim it.
+const STOP_FRACTION: f64 = 0.6;
+const GENERIC_FRACTION: f64 = 0.25;
+/// A prompt is in the vault's language when at least this fraction of its words of 3+
+/// characters are vault terms; otherwise its words would only prefix-match unrelated
+/// ones (Spanish "para" -> "parallel"), so it gets no suggestion.
+const LANGUAGE_FRACTION: f64 = 0.7;
+/// Below this many skills the vocabulary says nothing about which words are filler or
+/// which language the vault speaks, so the three filters above stay off.
+const MIN_STATS_SKILLS: usize = 10;
 
 /// Lowercases `token` and strips the Latin diacritics FTS5's `remove_diacritics 2`
 /// folds too, so "Cómo"/"como" and "configuración"/"configuracion" compare equal.
@@ -87,104 +65,96 @@ fn fold(token: &str) -> String {
 }
 
 /// The search keywords in `text`: split on non-alphanumerics, folded (see `fold`),
-/// dropping stopwords, tokens shorter than 3 characters (except the 2-letter
-/// `SHORT_TERMS` such as "ci" or "go") or longer than `MAX_TERM_BYTES` (hashes,
-/// paths), and repeats, in first-seen order, capped at `PROMPT_TERMS`. FTS matches
-/// any prefix of any term of 3+ characters, so every word let through here can pull
-/// in skills; this keeps a prompt's filler from flooding the results.
-pub fn keywords(text: &str) -> Vec<String> {
+/// dropping tokens shorter than 3 characters (except a 2-letter one that is a whole vault
+/// term, such as "ci" or "go") or longer than `MAX_TERM_BYTES` (hashes, paths), vault
+/// filler (`STOP_FRACTION`), and repeats, in first-seen order, capped at `PROMPT_TERMS`.
+/// None at all for a prompt not in the vault's language (`LANGUAGE_FRACTION`). FTS
+/// matches any prefix of any term of 3+ characters, so every word let through here can
+/// pull in skills; this keeps a prompt's filler from flooding the results.
+pub fn keywords(text: &str, stats: &VocabStats) -> Vec<String> {
     let mut seen = HashSet::new();
-    text.split(|c: char| !c.is_alphanumeric())
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
         .map(fold)
-        .filter(|term| {
-            (term.chars().count() >= 3 || SHORT_TERMS.contains(&term.as_str()))
-                && term.len() <= MAX_TERM_BYTES
+        .filter(|word| {
+            let length = word.chars().count();
+            (length >= 3 || (length == 2 && stats.skills_with(word) > 0))
+                && word.len() <= MAX_TERM_BYTES
         })
-        .filter(|term| !STOPWORDS.split_whitespace().any(|word| word == term))
-        .filter(|term| seen.insert(term.clone()))
+        .filter(|word| seen.insert(word.clone()))
+        .collect();
+    if stats.skills < MIN_STATS_SKILLS {
+        return words.into_iter().take(PROMPT_TERMS).collect();
+    }
+    let long: Vec<&String> = words
+        .iter()
+        .filter(|word| word.chars().count() >= 3)
+        .collect();
+    let known = long
+        .iter()
+        .filter(|word| stats.skills_with(word) > 0)
+        .count();
+    if (known as f64) < LANGUAGE_FRACTION * long.len() as f64 {
+        return Vec::new();
+    }
+    words
+        .into_iter()
+        .filter(|word| fraction(stats, word) < STOP_FRACTION)
         .take(PROMPT_TERMS)
         .collect()
 }
 
-/// Developer words too common to say WHICH procedure applies ("fix the tests", "add a
-/// file", "the build errors"): nearly every skill could claim them. They still go to
-/// search, which weighs them by rarity, but never count toward `clears_gate`. Folded,
-/// whitespace-separated, every inflection listed (no stemming here). "make", "new",
-/// "get", and "use" are already stopwords.
-const GENERIC: &str = "\
-add adds added adding app apps build builds building built change changes changed \
-changing code create creates created creating error errors file files fix fixes \
-fixed fixing issue issues problem problems run runs running script scripts set sets \
-test tests tested testing update updates updated updating work works worked working \
-write writes writing written";
+/// The share of the vault's skills that contain `word`.
+fn fraction(stats: &VocabStats, word: &str) -> f64 {
+    stats.skills_with(word) as f64 / stats.skills as f64
+}
 
 /// Search hits scoring below this fraction of the top hit are not suggested: they
 /// matched a word or two of the prompt where the top hit matched its gist, and they
 /// are what crowded suggestions with same-domain skills.
 const RELATIVE_CUTOFF: f64 = 0.5;
 
-/// One prompt keyword as `clears_gate` counts it: the folded word, or the English
-/// translations of a Spanish word in `ES_EN`, all standing for the one keyword.
+/// One prompt keyword as `clears_gate` counts it.
 struct Keyword {
-    forms: Vec<String>,
-    translated: bool,
+    word: String,
+    /// In at least `GENERIC_FRACTION` of a vault big enough for the statistics.
+    generic: bool,
 }
 
 impl Keyword {
-    fn new(word: String) -> Self {
-        match translate(&word) {
-            Some(english) => Keyword {
-                forms: english.into_iter().map(String::from).collect(),
-                translated: true,
-            },
-            None => Keyword {
-                forms: vec![word],
-                translated: false,
-            },
+    fn new(word: String, stats: &VocabStats) -> Self {
+        let generic =
+            stats.skills >= MIN_STATS_SKILLS && fraction(stats, &word) >= GENERIC_FRACTION;
+        Keyword { word, generic }
+    }
+
+    /// Whether a non-generic keyword matches the folded `word` the way FTS matches its
+    /// `"term"*` expression: as a prefix, or as the whole word when shorter than 3
+    /// characters.
+    fn matches(&self, word: &str) -> bool {
+        if self.generic {
+            false
+        } else if self.word.chars().count() < 3 {
+            word == self.word
+        } else {
+            word.starts_with(self.word.as_str())
         }
     }
 
-    /// Whether a non-generic form matches the folded `word`. A prompt word matches the
-    /// way FTS matches its `"term"*` expression: as a prefix, or as the whole word
-    /// when shorter than 3 characters. A translation must be the whole word, give or
-    /// take a plural or -ing/-ed ending: the dictionary chose the exact word, and a
-    /// prefix would let "fail" match "failover".
-    fn matches(&self, word: &str) -> bool {
-        self.forms
-            .iter()
-            .filter(|form| !GENERIC.split_whitespace().any(|generic| generic == *form))
-            .any(|form| {
-                if self.translated {
-                    stem(word) == stem(form)
-                } else if form.chars().count() < 3 {
-                    word == form
-                } else {
-                    word.starts_with(form.as_str())
-                }
-            })
-    }
-}
-
-impl Keyword {
-    /// Whether two keywords name one concept: a form of one equals a form of the other
-    /// up to `stem`, or is a 5+ character prefix of it ("deploy" / "deployment").
+    /// Whether two keywords name one concept: they are equal up to `stem`, or one is a 5+
+    /// character prefix of the other ("deploy" / "deployment").
     // ponytail: prefix heuristic; "config" also folds "configmap" into one keyword,
     // which only makes suggestions stricter. Use a real stemmer if that costs hits.
     fn same_concept(&self, other: &Keyword) -> bool {
-        self.forms.iter().any(|a| {
-            other.forms.iter().any(|b| {
-                let (a, b) = (stem(a), stem(b));
-                let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-                short == long || (short.len() >= 5 && long.starts_with(short))
-            })
-        })
+        let (a, b) = (stem(&self.word), stem(&other.word));
+        let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        short == long || (short.len() >= 5 && long.starts_with(short))
     }
 }
 
 /// `word` without one trailing "s", "ing", or "ed".
-// ponytail: naive English stemmer, good enough to equate translations with tag and
-// description word forms; swap for a real stemmer if suggestions start missing
-// obvious inflections.
+// ponytail: naive English stemmer, good enough to tell two forms of one prompt word;
+// swap for a real stemmer if suggestions start missing obvious inflections.
 fn stem(word: &str) -> &str {
     ["ing", "ed", "s"]
         .iter()
@@ -207,7 +177,7 @@ fn words(text: &str) -> Vec<String> {
 /// tag, or one distinct whitespace-separated description token, so "docker compose"
 /// matching only the tag `docker-compose` (or only a hyphenated id, or only
 /// "ipfs-http-client", in a tag and the description alike) counts once: it names one
-/// thing. A hit that matched only in its body, or only on `GENERIC` words, never
+/// thing. A hit that matched only in its body, or only on generic words, never
 /// clears. A skill whose current version has `MAX_NET_FAILURES` or more net failures,
 /// or `MAX_NET_NOT_APPLICABLE` or more net not-applicable reports, is never suggested.
 /// Both use current-version counts only, so a fixed version gets a fresh chance.
@@ -249,28 +219,33 @@ fn clears_gate(keywords: &[Keyword], skill: &SkillMetadata) -> bool {
 }
 
 /// The skills worth suggesting for `prompt`: the top `PROMPT_CANDIDATES` search hits
-/// for its keywords (Spanish ones translated through `ES_EN`), in search order, that
-/// score at least `RELATIVE_CUTOFF` of the top hit and clear `clears_gate`, at most
-/// `PROMPT_MATCHES` of them. Empty for a prompt with fewer than `MIN_PROMPT_TERMS`
-/// keywords.
+/// for its keywords, in search order, that score at least `RELATIVE_CUTOFF` of the top
+/// hit and clear `clears_gate`, all of them. Empty for a prompt with fewer than
+/// `MIN_PROMPT_TERMS` keywords.
 pub fn relevant_skills(
     vault: &Vault,
     project: Option<&str>,
     prompt: &str,
 ) -> Result<Vec<SkillMetadata>> {
-    let terms = keywords(prompt);
+    let stats = vault.vocab_stats()?;
+    gated_hits(vault, project, keywords(prompt, &stats), &stats)
+}
+
+/// `relevant_skills` for the prompt keywords `terms`.
+fn gated_hits(
+    vault: &Vault,
+    project: Option<&str>,
+    terms: Vec<String>,
+    stats: &VocabStats,
+) -> Result<Vec<SkillMetadata>> {
     if terms.len() < MIN_PROMPT_TERMS {
         return Ok(Vec::new());
     }
-    let keywords: Vec<Keyword> = terms.into_iter().map(Keyword::new).collect();
-    let mut seen = HashSet::new();
-    let query: Vec<&str> = keywords
-        .iter()
-        .flat_map(|keyword| &keyword.forms)
-        .map(String::as_str)
-        .filter(|form| seen.insert(*form))
+    let page = vault.search(&terms.join(" "), project, PROMPT_CANDIDATES, 0)?;
+    let keywords: Vec<Keyword> = terms
+        .into_iter()
+        .map(|term| Keyword::new(term, stats))
         .collect();
-    let page = vault.search(&query.join(" "), project, PROMPT_CANDIDATES, 0)?;
     // The cutoff is relative to the top search hit even when that hit fails the gate:
     // measured against only the hits that pass, it admitted wrong suggestions.
     let top = page.skills.first().map_or(0.0, |skill| skill.score);
@@ -279,7 +254,6 @@ pub fn relevant_skills(
         .into_iter()
         .filter(|skill| skill.score >= RELATIVE_CUTOFF * top)
         .filter(|skill| clears_gate(&keywords, skill))
-        .take(PROMPT_MATCHES)
         .collect())
 }
 
@@ -342,8 +316,10 @@ fn suggest(vault: &Vault, project: Option<&str>, input: &str) -> Result<Suggesti
             searched: false,
         });
     };
-    let searched = keywords(prompt).len() >= MIN_PROMPT_TERMS;
-    let skills = relevant_skills(vault, project, prompt)?;
+    let stats = vault.vocab_stats()?;
+    let terms = keywords(prompt, &stats);
+    let searched = terms.len() >= MIN_PROMPT_TERMS;
+    let skills = gated_hits(vault, project, terms, &stats)?;
     if skills.is_empty() {
         return Ok(Suggestion {
             text: None,
@@ -370,6 +346,3 @@ fn suggest(vault: &Vault, project: Option<&str>, input: &str) -> Result<Suggesti
         searched,
     })
 }
-
-#[cfg(test)]
-mod tests;

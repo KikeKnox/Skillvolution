@@ -39,6 +39,30 @@ pub struct Negatives {
     pub fp_rate_es: f64,
 }
 
+/// One language's queries (`en`, `es`, `mix`): the exact-set rate over all of them,
+/// negatives included, the false positives among its negatives, and over its positives
+/// the recall of every suggestion (no top-k cut: extra suggestions cost nothing, the
+/// model picks) and the share with every gold item suggested.
+#[derive(Debug, Default, Serialize)]
+pub struct Language {
+    pub n: usize,
+    pub exact: f64,
+    pub negatives: usize,
+    pub fp_rate: f64,
+    pub positives: usize,
+    pub recall: f64,
+    pub complete: f64,
+}
+
+/// Per-query scores of one language, averaged into its `Language`.
+#[derive(Default)]
+struct LanguageRows {
+    exact: Vec<f64>,
+    false_positives: Vec<f64>,
+    recall: Vec<f64>,
+    complete: Vec<f64>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub seen: Column,
@@ -49,6 +73,7 @@ pub struct Report {
     /// Queries without agreed gold, left out of everything else.
     pub disputed: usize,
     pub ece: Option<f64>,
+    pub languages: BTreeMap<String, Language>,
 }
 
 /// A query is "unseen" when any of its gold items is; queries without gold items are negatives.
@@ -63,6 +88,7 @@ pub fn report(
     let (mut negatives, mut negatives_es) = (Vec::new(), Vec::new());
     let (mut exact, mut disputed) = (Vec::new(), 0);
     let mut calibration = Vec::new();
+    let mut languages: BTreeMap<&str, LanguageRows> = BTreeMap::new();
 
     for q in queries {
         let Some(entry) = gold.get(&q.qid) else {
@@ -74,7 +100,9 @@ pub fn report(
         };
         let pred = preds.get(q.qid.as_str()).copied();
         let ids = pred.map_or(&[][..], |p| &p.ids);
+        let language = languages.entry(q.lang.as_str()).or_default();
         exact.push(exact_match(gold_ids, ids));
+        language.exact.push(exact_match(gold_ids, ids));
         if let Some(scores) = pred.and_then(|p| p.scores.as_ref()) {
             calibration.extend(
                 scores
@@ -86,10 +114,14 @@ pub fn report(
         if gold_ids.is_empty() {
             let false_positive = f64::from(!ids.is_empty());
             negatives.push(false_positive);
+            language.false_positives.push(false_positive);
             if q.lang == "es" {
                 negatives_es.push(false_positive);
             }
         } else {
+            let found = gold_ids.iter().filter(|id| ids.contains(id)).count();
+            language.recall.push(found as f64 / gold_ids.len() as f64);
+            language.complete.push(f64::from(found == gold_ids.len()));
             let row = rank_row(gold_ids, ids);
             if gold_ids.iter().any(|id| unseen.contains(id)) {
                 unseen_rows.push(row);
@@ -111,6 +143,21 @@ pub fn report(
         exact_all: mean(&exact),
         disputed,
         ece: (!calibration.is_empty()).then(|| ece(&calibration)),
+        languages: languages
+            .into_iter()
+            .map(|(lang, rows)| {
+                let row = Language {
+                    n: rows.exact.len(),
+                    exact: mean(&rows.exact),
+                    negatives: rows.false_positives.len(),
+                    fp_rate: mean(&rows.false_positives),
+                    positives: rows.recall.len(),
+                    recall: mean(&rows.recall),
+                    complete: mean(&rows.complete),
+                };
+                (lang.to_owned(), row)
+            })
+            .collect(),
     }
 }
 
@@ -216,7 +263,21 @@ impl Report {
         if let Some(ece) = self.ece {
             out.push_str(&format!(" ECE: {ece:.3}."));
         }
-        out.push('\n');
+        out.push_str(
+            "\n\n| Language | Queries | Exact set | Negatives | False positives | Positives | Recall | All gold suggested |\n|---|---|---|---|---|---|---|---|\n",
+        );
+        for (lang, l) in &self.languages {
+            out.push_str(&format!(
+                "| {lang} | {} | {} | {} | {} | {} | {} | {} |\n",
+                l.n,
+                pct(l.exact),
+                l.negatives,
+                pct(l.fp_rate),
+                l.positives,
+                pct(l.recall),
+                pct(l.complete)
+            ));
+        }
         out
     }
 }

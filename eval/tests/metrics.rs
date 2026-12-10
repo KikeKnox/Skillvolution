@@ -63,6 +63,56 @@ fn any_item_on_a_negative_is_a_false_positive() {
 }
 
 #[test]
+fn each_language_gets_its_exact_set_and_false_positives() {
+    let gold = gold(&[
+        ("e1", Some(&["a"])),
+        ("e2", Some(&[])),
+        ("e3", Some(&[])),
+        ("m1", Some(&["a"])),
+    ]);
+    let queries = [
+        query("e1", "en"),
+        query("e2", "en"),
+        query("e3", "en"),
+        query("m1", "mix"),
+    ];
+    let preds = [
+        pred("e1", &["a"]),
+        pred("e2", &["a"]),
+        pred("e3", &[]),
+        pred("m1", &[]),
+    ];
+    let r = report(&gold, &preds, &queries, &unseen(&[]));
+    let en = &r.languages["en"];
+    assert_eq!((en.n, en.negatives), (3, 2));
+    assert!((en.exact - 2.0 / 3.0).abs() < 1e-9);
+    assert_eq!(en.fp_rate, 0.5);
+    let mix = &r.languages["mix"];
+    assert_eq!((mix.n, mix.exact, mix.negatives), (1, 0.0, 0));
+    assert!(!r.languages.contains_key("es"));
+}
+
+#[test]
+fn recall_counts_every_suggestion_without_a_top_k_cut() {
+    let gold = gold(&[
+        ("q1", Some(&["a", "b"])),
+        ("q2", Some(&["c"])),
+        ("n1", Some(&[])),
+    ]);
+    let queries = [query("q1", "en"), query("q2", "en"), query("n1", "en")];
+    // "b" is fifth, past any k = 3 cut; extra suggestions cost recall nothing.
+    let preds = [
+        pred("q1", &["x", "y", "z", "a", "b"]),
+        pred("q2", &[]),
+        pred("n1", &["a"]),
+    ];
+    let en = &report(&gold, &preds, &queries, &unseen(&[])).languages["en"];
+    assert_eq!(en.positives, 2);
+    assert_eq!(en.recall, 0.5);
+    assert_eq!(en.complete, 0.5);
+}
+
+#[test]
 fn disputed_queries_are_left_out_and_counted() {
     let gold = gold(&[("q1", Some(&["a"])), ("q2", None)]);
     let queries = [query("q1", "en"), query("q2", "en")];

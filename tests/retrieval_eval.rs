@@ -409,7 +409,12 @@ fn retrieval_benchmark() {
     // 0.98, exact 0.31. The precision change (2-keyword gate + relative score
     // cutoff + ES->EN keyword map + porter stemming) moved the hook to FP 0.125,
     // extra 0.14, correct 0.91, exact 0.78; the recall drop (correct 0.98 -> 0.91)
-    // was accepted on purpose in exchange for far fewer false positives. A metric
+    // was accepted on purpose in exchange for far fewer false positives. The word
+    // lists then gave way to vault statistics, chosen for the best English recall at
+    // no more false positives than the lists had: en correct 0.90 -> 0.88, exact 0.80
+    // -> 0.82, FP 0.0625 -> 0.125 (one more negative of 16); Spanish prompts now get
+    // no lexical suggestion (the model searches in English), so es correct 0.92 ->
+    // 0.04 and FP 0.188 -> 0. A metric
     // fails only when it is worse than its baseline by more than TOLERANCE
     // (EXTRA_TOLERANCE for extra suggestions), so the floors sit 0.05 below and the
     // ceilings 0.05 above these numbers. The false-positive baselines are capped at
@@ -443,9 +448,9 @@ fn retrieval_benchmark() {
     }
     // lang, correct, first, exact, wrong, extra per prompt, false positives
     for (lang, correct, first, exact, wrong, extra, false_positive) in [
-        ("es", 0.920, 0.920, 0.760, 0.000, 0.180, 0.15),
-        ("en", 0.900, 0.900, 0.800, 0.000, 0.100, 0.0625),
-        ("all", 0.910, 0.910, 0.780, 0.000, 0.140, 0.125),
+        ("es", 0.040, 0.040, 0.040, 0.000, 0.000, 0.000),
+        ("en", 0.880, 0.880, 0.820, 0.000, 0.060, 0.125),
+        ("all", 0.460, 0.460, 0.430, 0.000, 0.030, 0.0625),
     ] {
         let h = &hook_stats[lang];
         for (metric, value, baseline, better, tolerance) in [
