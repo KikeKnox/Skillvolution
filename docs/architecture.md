@@ -86,7 +86,7 @@ client hooks.
 
 ## Data model
 
-From `src/vault/schema.sql` (current schema v10):
+From `src/vault/schema.sql` (current schema v11):
 
 | Table / view | Purpose |
 |---|---|
@@ -104,6 +104,7 @@ From `src/vault/schema.sql` (current schema v10):
 | `events` | Local usage telemetry: `at`, `client`, `client_version`, `project`, `session`, `kind`, `subject`, `version`, `data` (JSON). Rows older than 180 days are pruned, at most once a day; never exported or sent anywhere (see [Telemetry](#telemetry)) |
 | `event_counts` | Permanent daily totals of `events`: `day`, `kind`, `client`, `project`, `subject`, `version`, `detail`, `n`. `detail` is a short label from the event's data (search: `empty`; delegation: the model; outcome: the result; errors: `tool-or-hook:class`); each search adds a `search_result` row per returned id and each suggestion a `suggested` row per skill. Counts and ids only; never pruned or exported |
 | `event_totals` | Permanent all-time totals, the same rows without `day`, `client` and `project`: `kind`, `subject`, `version`, `detail`, `n`, and the exact `first_at`/`last_at`. Both tables are kept by the `events_count` trigger in the same transaction as each event |
+| `vectors` | System 1's item vectors: `id`, `version`, `slot` (0 = description and tags, 1 = start of the body, as `protocol::item_texts`), `model` (the pinned `repo@revision`), `text_version`, `dim`, `vector` (little-endian f32). Derived data: only the System 1 daemon writes rows, the main binary only creates the table; dropped with their revision; not exported or imported |
 | `vault_meta` | Small key/value store: the daily prune and promotion run markers, promotion threshold overrides, the promoted agents |
 | `current_skills` | View (exposes `kind` and `meta`): each skill's latest published revision plus its helped/failed/not_applicable counts, and `prior_helped`/`prior_failed` from the immediately preceding published version (0 if none) |
 
@@ -119,9 +120,10 @@ From `src/vault/schema.sql` (current schema v10):
   - v7 → v8: `events` and `vault_meta`.
   - v8 → v9: `client_models` replaces `agent_models`; existing rows become priority-0 rows (Claude Code rows with provider `anthropic`, OpenCode rows with the model's `provider/` prefix, or unknown).
   - v9 → v10: `event_counts` and `event_totals`, backfilled from the events still kept, and the `events_count` trigger that maintains them.
+  - v10 → v11: `vectors`, System 1's item vectors (written only by the daemon).
 - Migrations run in one IMMEDIATE transaction with foreign keys switched off around it (a table rebuild needs that); the `PRAGMA foreign_key_check` violation count is taken before the steps run and must not be higher afterwards (violations already in the vault are left as they are).
 - `PRAGMA application_id` is `SKV1`; a non-empty database with a different `application_id` is refused as foreign.
-- A database with a newer schema version is refused, so once a vault has migrated to v10 an older binary can no longer open it; run `skillvolution backup PATH` before the first use of a new binary.
+- A database with a newer schema version is refused, so once a vault has migrated to v11 an older binary can no longer open it; run `skillvolution backup PATH` before the first use of a new binary.
 - When the schema is already current the vault opens without taking a write lock, so concurrent read-only opens don't serialize.
 - `hook_state`/`devin_hook_state` rows older than 30 days are pruned; `events` rows older than 180 days are pruned at most once a day (`vault_meta`); `event_counts` and `event_totals` are never pruned.
 
@@ -137,6 +139,18 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   granite-embedding-97m-multilingual-r2, pinned by revision and file SHA-256 and verified
   before use, and returns a calibrated score. It lives while any MCP connection is open,
   plus 60 seconds, then exits. Query text is held in memory for the request only.
+- **Vectors.** Item vectors live in the vault's `vectors` table, one row per text slot of
+  each current revision, keyed by model and text version. The daemon is their only writer:
+  a backfill (`system1/src/store.rs`) embeds the slots that have no row and deletes rows of
+  other models, text versions or superseded revisions. A hello starts one in the
+  background, and so does a score that finds a vector missing: that score answers
+  `NotReady` and the client goes lexical (the MCP retries within its wait). The daemon
+  never embeds while a client waits, and opens the vault only for a request or a backfill.
+  `system1 install` runs `skillvolution-system1 backfill --vault PATH` once the model is in
+  place.
+- **Evaluation.** `skillvolution-eval system1` scores configuration A the same way: it
+  imports `eval-data/items.json` into a temporary vault, fills it with the daemon's
+  backfill and scores through `ModelScorer::score`. The vault is deleted afterwards.
 - **MCP.** The server decides once, at start, whether System 1 is enabled (config
   `[system1] enabled` and the binary present). If so, `search_skills` and `search_agents`
   take a description of up to 2,000 characters and return the items with a calibrated score of 0.350 or

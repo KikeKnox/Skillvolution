@@ -5,20 +5,20 @@ use crate::{
     baseline::{self, Predictions},
     cv::CvData,
     data::{Gold, Query, load_gold, load_queries, load_unseen},
-    items::{Item, load_items},
+    items::{Item, export_json, load_items},
     metrics::{Prediction, exact_vector, paired_bootstrap, report},
     variants::{self, TextVariant},
 };
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
+use skillvolution::vault::Vault;
 use skillvolution_system1::{
     calibration::{self, BM25_NOT_SENT, Calibration},
-    daemon::ItemScorer,
+    daemon::{ItemScorer, Outcome},
     engine::ModelScorer,
     features::{Feature, Head, ItemSignals, feature_rows},
     fetch::MODEL,
     model::{Scorer, gte_reranker::GteReranker},
-    protocol::{Kind, THRESHOLD, item_texts, shown_score},
+    protocol::{ItemRef, Kind, THRESHOLD, shown_score},
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -28,6 +28,7 @@ use std::{
     thread::sleep,
     time::Duration,
 };
+use tempfile::TempDir;
 
 /// Configuration B reranks this many of the best embedding matches.
 const RERANK_TOP: usize = 15;
@@ -65,8 +66,11 @@ pub trait Similarity {
 /// Configuration A: granite embeddings, as the daemon scores them.
 pub struct Granite {
     scorer: ModelScorer,
-    /// The vector of each text embedded so far, by the text's hash, in memory only.
+    /// The vector of each text embedded so far, by text, in memory only.
     vectors: Mutex<HashMap<String, Vec<f32>>>,
+    /// The temporary vault `probabilities` scores from: made on its first call, deleted
+    /// with `self`.
+    vault: Mutex<Option<TempDir>>,
 }
 
 impl Granite {
@@ -78,6 +82,7 @@ impl Granite {
                 return Ok(Self {
                     scorer,
                     vectors: Mutex::default(),
+                    vault: Mutex::default(),
                 });
             }
             sleep(Duration::from_millis(100));
@@ -90,59 +95,74 @@ impl Granite {
 
     /// The cosine of each chunk of `query` against each text, in order.
     pub fn chunk_similarities(&self, query: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let vectors = self.with_vectors(texts.iter().map(|text| ("", text.as_str())))?;
+        let vectors = self.with_vectors(texts)?;
         let scores = self.scorer.chunk_scores(query, &vectors)?;
         Ok(scores.into_iter().map(|(_, chunks)| chunks).collect())
     }
 
-    /// Each `(id, text)` as `(id, vector of the text)`, embedding the texts not seen yet.
-    fn with_vectors<'a>(
-        &self,
-        entries: impl Iterator<Item = (&'a str, &'a str)>,
-    ) -> Result<Vec<(String, Vec<f32>)>> {
-        let entries: Vec<(&str, &str)> = entries.collect();
+    /// Each text as `("", vector of the text)`, embedding the texts not seen yet.
+    fn with_vectors(&self, texts: &[String]) -> Result<Vec<(String, Vec<f32>)>> {
         let mut known = self.vectors.lock().unwrap();
-        let missing: Vec<&str> = entries
+        let missing: Vec<&str> = texts
             .iter()
-            .map(|(_, text)| *text)
-            .filter(|text| !known.contains_key(&text_hash(text)))
+            .map(String::as_str)
+            .filter(|text| !known.contains_key(*text))
             .collect();
         let vectors = self.scorer.embed(&missing)?;
         for (text, vector) in missing.iter().zip(vectors) {
-            known.entry(text_hash(text)).or_insert(vector);
+            known.entry((*text).to_owned()).or_insert(vector);
         }
-        Ok(entries
+        Ok(texts
             .iter()
-            .map(|(id, text)| ((*id).to_owned(), known[&text_hash(text)].clone()))
+            .map(|text| (String::new(), known[text].clone()))
             .collect())
+    }
+
+    /// A temporary vault with `items` at their versions, every vector written by the
+    /// daemon's backfill.
+    fn filled_vault(&self, items: &[Item]) -> Result<TempDir> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(VAULT_FILE);
+        Vault::open(&path)?.import_json(&export_json(items))?;
+        self.scorer.backfill(&path)?;
+        Ok(dir)
     }
 }
 
-fn text_hash(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
+/// The file name of the temporary vault inside its directory.
+const VAULT_FILE: &str = "vault.db";
 
 impl Similarity for Granite {
     fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>> {
-        let vectors = self.with_vectors(texts.iter().map(|text| ("", text.as_str())))?;
+        let vectors = self.with_vectors(texts)?;
         let scores = self.scorer.raw_scores(query, &vectors)?;
         Ok(scores.into_iter().map(|(_, score)| score).collect())
     }
 
-    /// Scores as the daemon does: every text of every item through
-    /// `ModelScorer::score_vectors` with the calibration it ships with, so `head` is not used.
+    /// Scores as the daemon does: `ModelScorer::score` reads the vectors of `items` from a
+    /// vault, with the calibration it ships with, so `head` is not used. The vault is filled
+    /// from the `items` of the first call; every later call must score the same items.
     fn probabilities(&self, query: &str, items: &[Item], _head: &Head) -> Result<Vec<f32>> {
-        let texts: Vec<(&str, String)> = items
+        let mut vault = self.vault.lock().unwrap();
+        if vault.is_none() {
+            *vault = Some(self.filled_vault(items)?);
+        }
+        let path = vault
+            .as_ref()
+            .expect("filled above")
+            .path()
+            .join(VAULT_FILE);
+        let refs: Vec<ItemRef> = items
             .iter()
-            .flat_map(|item| {
-                item_texts(&item.description, &item.tags, &item.content)
-                    .into_iter()
-                    .map(|text| (item.id.as_str(), text))
+            .map(|item| ItemRef {
+                id: item.id.clone(),
+                version: item.version,
             })
             .collect();
-        let vectors = self.with_vectors(texts.iter().map(|(id, text)| (*id, text.as_str())))?;
-        let scores = self.scorer.score_vectors(query, &vectors, Kind::Skill)?;
-        Ok(scores.into_iter().map(|(_, p)| p).collect())
+        match self.scorer.score(query, &path, &refs, Kind::Skill)? {
+            Outcome::Scores(scores) => Ok(scores.into_iter().map(|(_, p)| p).collect()),
+            Outcome::NotReady => bail!("an item has no vector in the evaluation vault"),
+        }
     }
 }
 

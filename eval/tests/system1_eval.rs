@@ -15,7 +15,6 @@ use skillvolution_system1::{
     engine::ModelScorer,
     features::{Feature, Head, ItemSignals},
     fetch::MODEL,
-    paths::system1_dir,
     protocol::{Kind, item_texts},
 };
 use std::{
@@ -348,10 +347,9 @@ fn evaluate_refuses_a_head_it_would_score_with_the_wrong_formula() {
 }
 
 #[test]
-#[ignore = "needs the verified granite model in ~/.skillvolution/system1/models"]
+#[ignore = "needs the granite model (SYSTEM1_MODEL_DIR overrides the Hugging Face snapshot)"]
 fn granite_scores_a_related_text_above_an_unrelated_one() {
-    let model_dir = MODEL.dir(&system1_dir().unwrap().join("models"));
-    let granite = Granite::load(&model_dir).unwrap();
+    let granite = Granite::load(&model_dir()).unwrap();
     let texts = [
         "Query CSV and Parquet files with DuckDB SQL".to_owned(),
         "Bake sourdough bread at home".to_owned(),
@@ -380,19 +378,18 @@ fn model_dir() -> PathBuf {
 
 #[test]
 #[ignore = "needs the granite model and eval-data/ (SYSTEM1_MODEL_DIR overrides the model)"]
-fn evaluate_uses_the_production_scores() {
+fn the_vault_path_scores_equal_the_text_path() {
     let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval-data");
     let items: Vec<Item> = load_items(&data_dir.join("items.json"))
         .unwrap()
         .into_iter()
         .filter(|item| !item.builtin)
-        // A debug build embeds slowly: the first items are enough to compare two paths.
-        .take(60)
         .collect();
     let queries = load_queries(&data_dir.join("calibration.v1.jsonl")).unwrap();
 
-    // The reference: a scorer of its own, with one vector per text of each item as the
-    // daemon reads them from the vault.
+    // The stage 3 text path: every text of every item embedded in item order, in batches
+    // of its own, then scored. The vault path batches texts in the order the store lists
+    // them, so the padding differs: the scores must still agree.
     let scorer = ModelScorer::start(&MODEL, model_dir()).unwrap();
     while !scorer.ready() {
         sleep(Duration::from_millis(100));
@@ -411,14 +408,15 @@ fn evaluate_uses_the_production_scores() {
 
     let granite = Granite::load(&model_dir()).unwrap();
     let head = Calibration::embedded().unwrap().skills;
-    for query in queries.iter().take(3) {
+    for query in queries.iter().take(20) {
         let expected = scorer
             .score_vectors(&query.query, &vectors, Kind::Skill)
             .unwrap();
+        // Configuration A scores through `ModelScorer::score` on a vault `backfill` filled.
         let actual = granite.probabilities(&query.query, &items, &head).unwrap();
         assert_eq!(actual.len(), expected.len());
         for ((id, p), q) in expected.iter().zip(&actual) {
-            assert!((p - q).abs() < 1e-6, "{id}: {p} vs {q}");
+            assert!((p - q).abs() < 1e-5, "{id}: {p} vs {q}");
         }
     }
 }

@@ -406,6 +406,13 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   and exits 60 seconds after the last one closes; nothing runs when no client is open.
 - **Model.** granite-embedding-97m-multilingual-r2, pinned by revision and SHA-256 and
   verified on download and before use. Runs on the CPU.
+- **Vectors.** The daemon keeps each skill's and agent's vectors in your vault (table
+  `vectors`, about 6 KB per item), next to the item they come from. It computes the
+  missing ones in the background: after install (`system1 install` runs
+  `skillvolution-system1 backfill --vault PATH` for your vault), and whenever a search
+  finds one missing, as right after a publish. A search that cannot wait for them ranks by
+  keywords.
+  Vectors are not exported: an imported or shared vault gets its own.
 - **Privacy.** Everything stays on your machine: the only network use is downloading the
   binary and the model at install time. The text of your queries is never stored or
   logged.

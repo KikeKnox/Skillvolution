@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
@@ -45,6 +46,46 @@ pub fn load_items(path: &Path) -> Result<Vec<Item>> {
     let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
+
+/// `items` as a document `Vault::import_json` reads: one published revision per item, at the
+/// item's version, with its texts as they are. Every item is imported as a skill: an agent
+/// revision would need metadata a snapshot does not keep, and the texts are the same.
+pub fn export_json(items: &[Item]) -> String {
+    let skills: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.id,
+                "scope": null,
+                "deprecated": false,
+                "revisions": [{
+                    "id": item.id,
+                    "version": item.version,
+                    "description": item.description,
+                    "tags": item.tags,
+                    "content": item.content,
+                    "evidence": "Imported from an evaluation snapshot",
+                    "expected_version": item.version - 1,
+                    "status": "published",
+                    "created_at": EXPORTED_AT,
+                    "reviewed_at": null,
+                    "review_note": null,
+                }],
+                "outcomes": [],
+            })
+        })
+        .collect();
+    json!({
+        "format": "skillvolution-export",
+        "version": 1,
+        "exported_at": EXPORTED_AT,
+        "skills": skills,
+    })
+    .to_string()
+}
+
+/// A fixed date, so the same items always give the same document.
+const EXPORTED_AT: &str = "2026-01-01T00:00:00Z";
 
 /// Writes the vault's global, non-deprecated items to `out`.
 /// Reads `db` with rusqlite in read-only mode: `Vault::open` would migrate it.

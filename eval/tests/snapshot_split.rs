@@ -1,6 +1,7 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skillvolution::vault::{Proposal, Vault};
+use skillvolution_eval::items::{Item, export_json};
 use std::{path::Path, process::Command};
 
 fn publish(vault: &mut Vault, id: &str, tags: &[&str], scope: Option<&str>) {
@@ -101,6 +102,30 @@ fn snapshot_hashes_the_content() {
         let expected = format!("{:x}", Sha256::digest(item["content"].as_str().unwrap()));
         assert_eq!(item["content_sha256"], expected.as_str());
     }
+}
+
+#[test]
+fn exported_items_import_at_their_versions_with_their_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    let item = |id: &str, version: i64, tags: &[&str]| {
+        let content = format!("## When to use\nBody for {id}\n");
+        json!({
+            "id": id, "version": version, "kind": "skill", "builtin": false,
+            "description": format!("Use when working with {id}"), "tags": tags,
+            "content_sha256": format!("{:x}", Sha256::digest(&content)), "content": content,
+        })
+    };
+    // alpha alone at version 3: no earlier revision is made up for it.
+    let items = vec![item("alpha", 3, &["rust", "sqlite"]), item("beta", 1, &[])];
+    let parsed: Vec<Item> = serde_json::from_value(Value::Array(items.clone())).unwrap();
+
+    let db = dir.path().join("skills.db");
+    Vault::open(&db)
+        .unwrap()
+        .import_json(&export_json(&parsed))
+        .unwrap();
+
+    assert_eq!(snapshot(&db, &dir.path().join("items.json")), items);
 }
 
 /// 20 skills in 4 clusters of 5; the clusters share no tag.
