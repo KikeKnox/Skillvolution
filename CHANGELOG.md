@@ -18,6 +18,17 @@ release tooling uses the heading as the GitHub release title.
 - The vault now defaults to `~/.skillvolution/skills.db`. An existing vault stays where it is: its path is recorded once as `vault` in `~/.skillvolution/config.toml`.
 - `relocate` and global `setup` keep `vault` in `~/.skillvolution/config.toml` in step with the vault the CLI uses, so commands without `--db` follow it.
 
+### Removed
+
+- The built-in `sv-high`, `sv-mid` and `sv-low` agents compiled into the binary. A tier is now only
+  the field of a vault agent that picks its model; generic delegation uses the client's own
+  agents. `search_agents` lists vault agents only, `skillvolution get sv-mid` fails like any
+  unknown id, and `sv-` stays reserved for vault ids. `agents sync` (dry run reports,
+  `--apply` removes) and the session start delete the managed copies older versions left in
+  `.claude/agents/` and `.opencode/agents/`; a copy edited by hand is left in place, and
+  `doctor` warns about it. New `delegation` events record a non-vault agent as `other`, never
+  `builtin`.
+
 ### Fixed
 
 - `scripts/release.sh` pushes `refs/heads/main` and `refs/tags/vX.Y.Z` by full name. A branch

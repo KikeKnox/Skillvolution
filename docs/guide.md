@@ -137,9 +137,9 @@ The vault can also hold subagent definitions (`AGENT.md`, tiered `high|mid|low`)
 turns them into subagent files for Claude Code and OpenCode, either from the CLI
 (`skillvolution agents add`) or from a session through the MCP tools.
 
-- **Tiers and models.** Built-in `sv-high`, `sv-mid`, and `sv-low` ship with the binary.
-  Each client and tier has a ranked list of models (`agents models add|remove|enable|disable`,
-  or `set` for a single one); the best enabled one goes in the file.
+- **Tiers and models.** Every vault agent has a tier (`high`, `mid` or `low`); it is only
+  the field that tells Skillvolution which model to use for it. Each client and tier has a
+  ranked list of models (`agents models add|remove|enable|disable`, or `set` for a single one); the best enabled one goes in the file.
 - **From the agent, too.** `search_agents`, `install_agent`, `list_models`, and
   `publish_agent` let a session find, install, and publish agents itself (see [MCP tools](cli.md#mcp-tools)). `install_agent` can pin a model, and `agents sync` keeps that pin.
 - **Out of git.** Files written inside a project get an anchored line in
@@ -398,8 +398,7 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
 - **What changes.** With System 1 enabled when the MCP server starts, the search tools
   take a work description of up to 2,000 characters and return only items with a
   calibrated `score` of 0.350 or more (each item is scored as the better of its description-and-tags text and its body text), marked `engine: "system1"`. Otherwise results come
-  from the keyword ranking, marked `engine: "lexical"`. The built-in agents (sv-high,
-  sv-mid, sv-low) are never scored. Disabling applies from the next search; after
+  from the keyword ranking, marked `engine: "lexical"`. Disabling applies from the next search; after
   enabling, restart your client if it started without System 1.
 - **Cost.** The model download is about 210 MB, stored in
   `~/.skillvolution/system1/models/`, plus the daemon binary. While running, the daemon

@@ -133,8 +133,7 @@ match. `list` is `search` with an empty query and limit 100. `get` prints a skil
 `SKILL.md` (frontmatter `name`, `description`, `tags`, then the content) that
 `publish --replace` accepts, so you can fetch, edit, and republish it. None of them
 record outcomes. The project is resolved like `serve`. `search` and the MCP tools only
-see skills; `list --kind agent` lists agents (default `skill`), and `get` on an agent (or on a built-in
-`sv-high`, `sv-mid`, `sv-low`) prints a round-trippable `AGENT.md` (`name`, `description`, `tags` if any, `role: subagent`, `tier`,
+see skills; `list --kind agent` lists agents (default `skill`), and `get` on an agent prints a round-trippable `AGENT.md` (`name`, `description`, `tags` if any, `role: subagent`, `tier`,
 `effort`, `tools`, `skills`, `scope: project` for project agents, then the body). `show` of an agent adds its kind
 and `tier`/`tools`/`skills`; `list --kind agent` shows the tier and prints `no agents` when empty.
 
@@ -346,9 +345,8 @@ skillvolution hook delegation --client CLIENT [--project KEY]
 Records a `delegation` event for a delegation a client's plugin saw (the OpenCode plugin
 calls it, fire and forget, as `--client opencode` for every `task`/`subagent` call of a
 top-level session). Reads `{"agent": ID, "model"?: MODEL, "session"?: ID}` on stdin and
-records the same fields as the Claude Code Stop hook: the agent, `source` (`builtin` for
-`sv-*`, `vault` for a vault agent visible from the project, with its tier and version,
-else `other`) and the model when the call named one. Prints nothing; a payload without an
+records the same fields as the Claude Code Stop hook: the agent, `source` (`vault` for a
+vault agent visible from the project, with its tier and version, else `other`) and the model when the call named one. Prints nothing; a payload without an
 `agent` is a hook error (exit 0).
 
 ### hook reminder
@@ -564,7 +562,7 @@ skillvolution agents import PATH [-o DIR]
   start evaluates it at most once a day and installs per user (every client set up per user,
   recorded as an `agent_promote` event), then retires managed, unedited project copies of the
   agent. `doctor` lists candidates and promotes only with `--fix`.
-- `add` resolves each id (the built-ins `sv-high`, `sv-mid`, `sv-low` first, then a vault agent) and
+- `add` resolves each id as a vault agent and
   writes one file per configured client (Claude Code: `.claude/agents/ID.md`; OpenCode:
   `.opencode/agents/ID.md`; `--global` uses the per-user directories). Without `--global` a
   client counts as configured if `setup` was applied globally or for the project. A foreign
@@ -596,6 +594,9 @@ skillvolution agents import PATH [-o DIR]
   version number with different content (`! skill helper v2 content changed`), and a pin that
   appears or disappears (`! skill helper now v3`, `! skill helper dropped (not available)`). When
   only pins changed, the `[update]` line says which instead of a generic "rendering changed".
+  A managed copy of a retired built-in agent (`sv-high`, `sv-mid`, `sv-low`, installed by older
+  versions) is reported as `[retired]` and deleted with `--apply` (the dry run says `would be
+  removed`); one edited by hand is left in place. Session start deletes the unedited ones too.
   `add`, `sync` and `doctor` print
   `[warning] agent X: skill Y is not available (reason)` for referenced skills that are missing,
   an agent, or scoped to another project; such a skill is left out of the generated file (if none
@@ -733,8 +734,7 @@ skillvolution relocate ~/vaults/skills.db
 
 Agent checks (warn-only, except the promotion fix above) run over managed agent files in the global and current
 project agent directories, and print nothing when there are none: files edited by hand
-(use `agents import` then `publish`; for the built-ins `sv-high`, `sv-mid`, `sv-low`, delete the file and re-run `skillvolution agents add <id>`), files older than the vault's current version or the
-built-in version (`agents sync --apply`), agents missing from the vault, files with no `model`
+(use `agents import` then `publish`), leftover copies of the retired built-in agents `sv-high`, `sv-mid`, `sv-low` (`agents sync --apply` removes them), files older than the vault's current version (`agents sync --apply`), agents missing from the vault, files with no `model`
 for their tier.
 The vault is only read, never migrated, for these checks.
 
@@ -928,8 +928,7 @@ Returns `agents` (`id`, `version`, `tier`, `description`, `installed`: `local`, 
 `both` or `no`, and `outdated`: an installed managed copy differs from what
 `agents sync --apply` would write (a new version, model, pinned skills or rendering), or a
 hand-edited copy carries an older version), `total`,
-`has_more`. Covers the vault agents visible from the project, then the built-ins
-`sv-high`, `sv-mid`, `sv-low`; an agent matches when a query word appears in its id,
+`has_more`. Covers the vault agents visible from the project; an agent matches when a query word appears in its id,
 description or tier, more matching words first. `installed` looks at the server
 client's directories (every agent client's without `--client`).
 

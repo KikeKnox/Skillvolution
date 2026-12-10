@@ -12,7 +12,7 @@ client hooks.
 | Module | Role |
 |---|---|
 | `skill_file.rs` | SKILL.md / AGENT.md frontmatter parser and YAML scalar quoting |
-| `agents/` | Built-in workers and per-client agent files, split by seam: `mod.rs` (`Target`, built-ins), `models.rs` (tier to model mapping), `resolve.rs` (`Agent`, `resolve`), `render.rs` (rendering, hash), `marker.rs` (marker, file state), `plan.rs` (what to write, placement), `install.rs` (the shared `install` behind `agents add` and `install_agent`, `remove`), `sync.rs` (`sync`, session refresh), `import.rs` |
+| `agents/` | Per-client agent files, split by seam: `mod.rs` (`Target`, `RETIRED_BUILTINS`), `models.rs` (tier to model mapping), `resolve.rs` (`Agent`, `resolve`), `render.rs` (rendering, hash), `marker.rs` (marker, file state), `plan.rs` (what to write, placement), `install.rs` (the shared `install` behind `agents add` and `install_agent`, `remove`), `sync.rs` (`sync`, session refresh), `import.rs` |
 | `agent_session.rs` | What session start does about agents: refresh stale managed files, retire project copies of promoted agents, promote heavily used agents once a day, and print the upkeep notices |
 | `clients/` | The client registry: one `ClientSpec` per client (`clients/<client>.rs`: detection, setup, hooks, agent generation) and `version.rs` (per-version `Caps`, `<cli> --version` detection). Code that works on every client iterates `ClientKind::ALL` and reads the spec |
 | `main.rs` | `Cli` and `main()`: the top-level command dispatch |
@@ -141,7 +141,7 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   `[system1] enabled` and the binary present). If so, `search_skills` and `search_agents`
   take a description of up to 2,000 characters and return the items with a calibrated score of 0.350 or
   more (each item scored as the better of its description-and-tags text and its body text) with `engine: "system1"`; otherwise they use the lexical ranking below with
-  `engine: "lexical"`. The built-in agents (sv-high, sv-mid, sv-low) are never scored.
+  `engine: "lexical"`.
 - **Update.** `update` runs the new binary's `system1 install` when System 1 is
   installed, so client and daemon never differ in version.
 
@@ -208,10 +208,10 @@ vault never stalls the agent.
 
 Two tracking designs. In both, work is a file edit, **a successful `get_skill`**, or a delegation to a managed vault agent (Claude Code `Agent`/`Task`, OpenCode `task` (1.x) / `subagent` (2.x); not `sv-*`; the generated file must carry the skillvolution marker): whoever loaded a skill or delegated to an agent owes an outcome report, so those count like editing. Vault tools are matched by name suffix, since each client prefixes MCP tool names its own way.
 
-- **Claude Code** — transcript scan. `Stop` reads the session transcript JSONL from the stored byte offset (`hook_state`). Work tools: `Edit`, `Write`, `MultiEdit`, `NotebookEdit` (Bash does not count), plus `get_skill`, plus a successful `Agent`/`Task` delegation whose `input.subagent_type` is a vault agent visible from the current project (built-in `sv-*` and unknown types do not count; the subagent's own tool calls are not in this transcript). A review or load counts only when its tool result succeeds (`is_error` results don't). The hook blocks when the latest work (edit or successful load) is newer than the latest successful `publish_skill`/`publish_agent`/`report_skill_outcome`. Each transcript span is judged once; `stop_hook_active=true` prevents repeated blocking.
+- **Claude Code** — transcript scan. `Stop` reads the session transcript JSONL from the stored byte offset (`hook_state`). Work tools: `Edit`, `Write`, `MultiEdit`, `NotebookEdit` (Bash does not count), plus `get_skill`, plus a successful `Agent`/`Task` delegation whose `input.subagent_type` is a vault agent visible from the current project (unknown types, including the client's own agents, do not count; the subagent's own tool calls are not in this transcript). A review or load counts only when its tool result succeeds (`is_error` results don't). The hook blocks when the latest work (edit or successful load) is newer than the latest successful `publish_skill`/`publish_agent`/`report_skill_outcome`. Each transcript span is judged once; `stop_hook_active=true` prevents repeated blocking.
 - **Flag-tracked clients** (Devin, Codex, Gemini, Cursor) — these do not count delegations to vault agents. `tool-use` sets `worked` on matching file-editing tools or `get_skill` and `reviewed` on vault review tools; `stop` emits the reminder if `worked` is set after `reviewed`. Work after a review re-arms the reminder; every judged stop consumes the span. `session-end` deletes the session state. Work tools per client: Devin `write`/`edit`/`apply_patch`/`notebook_edit`, Codex `apply_patch`, Gemini `write_file`/`replace`, Cursor `Write` (plus `get_skill` everywhere; each client's `PostToolUse` matcher includes its vault tools).
 
-When the span holds successful delegations to managed vault agents after the last review, the Claude Code hook and the OpenCode plugin append a second line to the reminder, `Delegated vault agents to report: counter-agent v2, reviewer v1.` (ids deduplicated, versions from the generated file's marker), so the delegation is not mistaken for a built-in agent; the constant itself is unchanged. In OpenCode, tool calls of a child (subagent) session count toward the parent only when they are file edits: a child's own `get_skill` loads and `report_skill_outcome` calls are about its skills and never mark the parent reviewed. Project agent files are looked up under the plugin input's `worktree` (the repository root, where `agents add` writes), falling back to `directory`.
+When the span holds successful delegations to managed vault agents after the last review, the Claude Code hook and the OpenCode plugin append a second line to the reminder, `Delegated vault agents to report: counter-agent v2, reviewer v1.` (ids deduplicated, versions from the generated file's marker), so the delegation is not mistaken for one of the client's own agents; the constant itself is unchanged. In OpenCode, tool calls of a child (subagent) session count toward the parent only when they are file edits: a child's own `get_skill` loads and `report_skill_outcome` calls are about its skills and never mark the parent reviewed. Project agent files are looked up under the plugin input's `worktree` (the repository root, where `agents add` writes), falling back to `directory`.
 
 The reminder text is `STOP_REASON` in `hook/reminder.rs`: it asks for `report_skill_outcome` on every skill loaded with `get_skill` and every vault agent delegated to, then for any lesson meeting the criteria a fresh subagent following the `skill-evaluation` skill (`agent-evaluation` for an agent), then `publish_skill` (`publish_agent` for an agent). The OpenCode plugin's `REVIEW_REMINDER` must be identical (a test checks it).
 
@@ -339,8 +339,8 @@ writes for every configured client with agents and `list_models` needs a `client
 `tools` is an allowlist over `read, edit, shell, web, mcp` (omitted = all; `read` always allowed);
 `skills` requires `mcp`. The body needs `## Output contract`; `## Role`, `## Procedure`,
 `## Output contract`, `## Limits` keep that order when present. Agent ids starting
-with `sv-` are reserved for the built-in workers (`sv-high/mid/low`, embedded from `assets/agents/`,
-no vault row, so no outcome reports), as are the client/managed names `general-purpose`,
+with `sv-` are reserved (they named the built-in agents, now retired: `agents sync` and the
+session start delete their leftover managed files), as are the client/managed names `general-purpose`,
 `statusline-setup`, `claude-code-guide`, `explore`, `plan`, `build`, `general`, `compaction`, `title`,
 `summary`, `evolution`, `skill-evaluation`, `skill-acquisition`, `agent-evaluation` (`reserved_agent_id`; skills may use
 them). Checked on publish, on `import`, and in `agents add/sync`. Publishing an agent also requires
