@@ -11,12 +11,11 @@ use interprocess::local_socket::{GenericFilePath, Stream, prelude::*};
 use skillvolution_system1::{
     VERSION,
     paths::{socket_name, system1_dir},
-    protocol::{ItemRef, ItemText, Kind, Request, Response},
+    protocol::{ItemRef, Kind, Request, Response},
 };
 use std::{
-    collections::HashMap,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread::{self, sleep},
@@ -28,12 +27,12 @@ const BINARY: &str = if cfg!(windows) {
 } else {
     "skillvolution-system1"
 };
-/// How often `connect_or_spawn` retries while a freshly started daemon binds its socket, and
-/// `wait_ready` while its model loads.
-const POLL: Duration = Duration::from_millis(25);
+/// How often `connect_or_spawn` retries while a freshly started daemon binds its socket,
+/// `wait_ready` while its model loads, and a search while the daemon fills the vault.
+pub(crate) const POLL: Duration = Duration::from_millis(25);
 /// What `wait_ready` leaves of its deadline: room for its last hello to come back, since a
 /// request that times out costs the connection, and for the score that follows.
-const ANSWER_TIME: Duration = Duration::from_millis(500);
+pub(crate) const ANSWER_TIME: Duration = Duration::from_millis(500);
 
 /// Where `install` puts the daemon binary: `~/.skillvolution/system1/bin/`.
 pub fn binary_path() -> Result<PathBuf> {
@@ -63,7 +62,7 @@ pub fn disable() -> Result<()> {
 }
 
 /// `status`: prints what is installed and running. Never starts the daemon.
-pub fn status() -> Result<()> {
+pub fn status(vault: &Path) -> Result<()> {
     let installed = binary_path()?.exists();
     let enabled = config::load(&config::config_path()?)?.system1_enabled;
     println!("installed: {}", yes_no(installed));
@@ -75,7 +74,7 @@ pub fn status() -> Result<()> {
         println!("version: {VERSION}");
         return Ok(());
     };
-    match Client::handshake(stream, deadline) {
+    match Client::handshake(stream, vault, deadline) {
         Ok(client) => {
             println!("daemon: running");
             // The daemon is ready only once its model passed verification.
@@ -100,28 +99,30 @@ fn yes_no(value: bool) -> &'static str {
 pub struct Client {
     /// `None` after a request timed out: the thread that waits for its answer has the stream.
     stream: Option<BufReader<Stream>>,
+    /// The absolute path of the vault this client scores, as the daemon gets it.
+    vault: String,
     ready: bool,
 }
 
 impl Client {
-    /// Connects to a running daemon. Fails if none answers within `timeout` or if its version
-    /// differs from this binary's.
-    pub fn connect(timeout: Duration) -> Result<Client> {
+    /// Connects to a running daemon to score the items of `vault`. Fails if none answers
+    /// within `timeout` or if its version differs from this binary's.
+    pub fn connect(vault: &Path, timeout: Duration) -> Result<Client> {
         let deadline = Instant::now() + timeout;
-        Self::handshake(open_stream(deadline)?, deadline)
+        Self::handshake(open_stream(deadline)?, vault, deadline)
     }
 
     /// Like `connect`, but starts the daemon first when nothing listens. `timeout` covers the
     /// start too.
-    pub fn connect_or_spawn(timeout: Duration) -> Result<Client> {
+    pub fn connect_or_spawn(vault: &Path, timeout: Duration) -> Result<Client> {
         let deadline = Instant::now() + timeout;
         if let Ok(stream) = open_stream(deadline) {
-            return Self::handshake(stream, deadline);
+            return Self::handshake(stream, vault, deadline);
         }
         spawn_daemon()?;
         loop {
             match open_stream(deadline) {
-                Ok(stream) => return Self::handshake(stream, deadline),
+                Ok(stream) => return Self::handshake(stream, vault, deadline),
                 Err(err) if Instant::now() >= deadline => {
                     return Err(err).context("the System 1 daemon did not start in time");
                 }
@@ -130,23 +131,31 @@ impl Client {
         }
     }
 
-    fn new(stream: Stream) -> Client {
+    fn new(stream: Stream, vault: String) -> Client {
         Client {
             stream: Some(BufReader::new(stream)),
+            vault,
             ready: false,
         }
     }
 
-    fn handshake(stream: Stream, deadline: Instant) -> Result<Client> {
-        let mut client = Client::new(stream);
+    fn handshake(stream: Stream, vault: &Path, deadline: Instant) -> Result<Client> {
+        // The daemon serves clients from other directories: a relative path would not do.
+        let vault = std::path::absolute(vault)?
+            .to_str()
+            .context("the vault path is not valid UTF-8")?
+            .to_owned();
+        let mut client = Client::new(stream, vault);
         client.ready = client.hello(deadline)?;
         Ok(client)
     }
 
-    /// Says hello and returns whether the daemon's model is loaded.
+    /// Says hello and returns whether the daemon's model is loaded. The daemon also starts
+    /// filling the vault's missing vectors.
     fn hello(&mut self, deadline: Instant) -> Result<bool> {
         let hello = Request::Hello {
             version: VERSION.into(),
+            vault: self.vault.clone(),
         };
         match self.ask(&hello, deadline)? {
             Response::Welcome { version, ready } if version == VERSION => Ok(ready),
@@ -176,32 +185,27 @@ impl Client {
         Ok(true)
     }
 
-    /// Scores `items` against `query` with the head of `kind`: one `(id, score)` per distinct
-    /// id, in order of first appearance among the refs. Each item comes with its text, which
-    /// is sent only if the daemon does not have it yet. `timeout` covers the whole call. `None` when the daemon answered but cannot score now (its model is not
-    /// loaded, or other texts are still being embedded): the connection stays usable.
+    /// Scores `items` of the vault against `query` with the head of `kind`: one
+    /// `(id, score)` per distinct id, in order of first appearance. `None` when the daemon
+    /// answered but cannot score now (its model is not loaded, or it is still filling the
+    /// vault's vectors): the connection stays usable.
     pub fn score(
         &mut self,
         query: &str,
-        items: &[(ItemRef, String)],
+        items: &[ItemRef],
         kind: Kind,
         timeout: Duration,
     ) -> Result<Option<Vec<(String, f32)>>> {
         let deadline = Instant::now() + timeout;
-        let refs = items.iter().map(|(item, _)| item.clone()).collect();
         let request = Request::Score {
             query: query.into(),
-            items: refs,
+            vault: self.vault.clone(),
             kind,
+            items: items.to_vec(),
         };
-        let mut response = self.ask(&request, deadline)?;
-        if let Response::NeedTexts { hashes } = response {
-            let texts = texts_for(&hashes, items)?;
-            response = self.ask(&Request::Texts { texts }, deadline)?;
-        }
-        match response {
+        match self.ask(&request, deadline)? {
             Response::Scores { scores } => Ok(Some(scores)),
-            Response::Error { .. } => Ok(None),
+            Response::NotReady | Response::Error { .. } => Ok(None),
             other => bail!("unexpected answer to score: {other:?}"),
         }
     }
@@ -267,7 +271,8 @@ pub fn shutdown_daemon(timeout: Duration) -> Result<bool> {
         return Ok(false);
     };
     let daemon = serving_daemon(deadline)?;
-    match Client::new(stream).ask(&Request::Shutdown, deadline)? {
+    // Shutdown names no vault.
+    match Client::new(stream, String::new()).ask(&Request::Shutdown, deadline)? {
         Response::Bye => {}
         other => bail!("unexpected answer to shutdown: {other:?}"),
     }
@@ -298,23 +303,6 @@ fn serving_daemon(deadline: Instant) -> Result<Option<u64>> {
         return Ok(None);
     };
     Ok(stream.peer_creds()?.pid().map(u64::from))
-}
-
-fn texts_for(hashes: &[String], items: &[(ItemRef, String)]) -> Result<Vec<ItemText>> {
-    let by_hash: HashMap<&str, &str> = items
-        .iter()
-        .map(|(item, text)| (item.hash.as_str(), text.as_str()))
-        .collect();
-    hashes
-        .iter()
-        .map(|hash| match by_hash.get(hash.as_str()) {
-            Some(text) => Ok(ItemText {
-                hash: hash.clone(),
-                text: (*text).into(),
-            }),
-            None => bail!("the System 1 daemon asked for an unknown text ({hash})"),
-        })
-        .collect()
 }
 
 /// Connects to the daemon's socket, waiting at most until `deadline`.

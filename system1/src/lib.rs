@@ -3,8 +3,6 @@
 #[cfg(feature = "protocol")]
 pub mod bm25;
 #[cfg(feature = "engine")]
-pub mod cache;
-#[cfg(feature = "engine")]
 pub mod calibration;
 #[cfg(feature = "engine")]
 pub mod chunk;

@@ -1,5 +1,5 @@
-//! `search_skills` and `search_agents` with System 1 enabled (fake scorer: the share of the
-//! query's words an item's text contains), and the lexical search when it is not.
+//! `search_skills` and `search_agents` with System 1 enabled (fake scorer: the cosine of the
+//! bags of words of the query and an item's text), and the lexical search when it is not.
 
 #[path = "support/mod.rs"]
 mod support;
@@ -140,13 +140,14 @@ fn ids(page: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// A setup whose skills score 1.0, 0.75, 0.5 and 0.25 for the query `RUST_QUERY`.
+/// A setup whose skills score 1.0, 0.75, 0.5 and 0.25 for the query `RUST_QUERY`: each has
+/// four words, of which that many are the query's.
 fn setup_with_four_skills() -> Setup {
     let setup = Setup::new(true);
     setup.skill("full-match", "rust async runtime tokio");
-    setup.skill("three-words", "rust async runtime");
-    setup.skill("two-words", "rust async");
-    setup.skill("one-word", "rust");
+    setup.skill("three-words", "rust async runtime web");
+    setup.skill("two-words", "rust async web server");
+    setup.skill("one-word", "rust cooking pasta bread");
     setup
 }
 
@@ -392,7 +393,7 @@ fn disabling_mid_session_falls_back_to_lexical() {
 #[test]
 fn search_agents_lists_only_scored_vault_agents() {
     let setup = Setup::new(true);
-    setup.agent("reviewer", "rust async runtime tokio review");
+    setup.agent("reviewer", "rust async runtime tokio");
     let mut mcp = setup.serve();
 
     let page = mcp.call("search_agents", json!({"query": RUST_QUERY}));

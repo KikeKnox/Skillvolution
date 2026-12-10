@@ -10,14 +10,13 @@ use skillvolution_eval::{
     variants::TextVariant,
 };
 use skillvolution_system1::{
-    cache::{ITEM_TEXT_VERSION, VectorCache},
     calibration::Calibration,
     daemon::ItemScorer,
     engine::ModelScorer,
     features::{Feature, Head, ItemSignals},
     fetch::MODEL,
     paths::system1_dir,
-    protocol::{ItemRef, ItemText, Kind, item_texts},
+    protocol::{Kind, item_texts},
 };
 use std::{
     fs,
@@ -392,32 +391,30 @@ fn evaluate_uses_the_production_scores() {
         .collect();
     let queries = load_queries(&data_dir.join("calibration.v1.jsonl")).unwrap();
 
-    // The reference: a scorer of its own, fed as the MCP feeds the daemon.
-    let cache_dir = tempfile::tempdir().unwrap();
-    let cache = VectorCache::open(cache_dir.path(), &MODEL.id(), ITEM_TEXT_VERSION).unwrap();
-    let scorer = ModelScorer::start(&MODEL, model_dir(), cache).unwrap();
+    // The reference: a scorer of its own, with one vector per text of each item as the
+    // daemon reads them from the vault.
+    let scorer = ModelScorer::start(&MODEL, model_dir()).unwrap();
     while !scorer.ready() {
         sleep(Duration::from_millis(100));
     }
-    let mut refs = Vec::new();
-    let mut new_texts = Vec::new();
+    let mut ids = Vec::new();
+    let mut texts = Vec::new();
     for item in &items {
         for text in item_texts(&item.description, &item.tags, &item.content) {
-            let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
-            refs.push(ItemRef {
-                id: item.id.clone(),
-                version: item.version,
-                hash: hash.clone(),
-            });
-            new_texts.push(ItemText { hash, text });
+            ids.push(item.id.clone());
+            texts.push(text);
         }
     }
-    scorer.add_texts(new_texts);
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let vectors: Vec<(String, Vec<f32>)> =
+        ids.into_iter().zip(scorer.embed(&texts).unwrap()).collect();
 
     let granite = Granite::load(&model_dir()).unwrap();
     let head = Calibration::embedded().unwrap().skills;
     for query in queries.iter().take(3) {
-        let expected = scorer.score(&query.query, &refs, Kind::Skill).unwrap();
+        let expected = scorer
+            .score_vectors(&query.query, &vectors, Kind::Skill)
+            .unwrap();
         let actual = granite.probabilities(&query.query, &items, &head).unwrap();
         assert_eq!(actual.len(), expected.len());
         for ((id, p), q) in expected.iter().zip(&actual) {

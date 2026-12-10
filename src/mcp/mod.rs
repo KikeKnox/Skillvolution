@@ -173,17 +173,18 @@ struct Server {
 
 pub fn serve(vault: Vault, context: ServerContext) -> Result<()> {
     let system1_at_start = system1::is_enabled();
+    let system1 = if system1_at_start {
+        system1_search::connect(vault.path())
+    } else {
+        None
+    };
     let mut server = Server {
         vault,
         project: context.project,
         project_dir: context.project_dir,
         client: context.client,
         system1_at_start,
-        system1: if system1_at_start {
-            system1_search::connect()
-        } else {
-            None
-        },
+        system1,
     };
     let mut output = std::io::stdout().lock();
     let mut input = std::io::stdin().lock();

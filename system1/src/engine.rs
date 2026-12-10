@@ -1,21 +1,21 @@
-//! The real scorer behind the daemon: granite embeddings of the items, cached, against the
-//! chunks of the query.
+//! The real scorer behind the daemon: granite embeddings of the items, read from the vault,
+//! against the chunks of the query.
 
 use crate::{
-    cache::VectorCache,
     calibration::Calibration,
     chunk::chunks,
-    daemon::ItemScorer,
+    daemon::{ItemScorer, Outcome},
     features::ItemSignals,
     fetch::{ModelPin, verify},
     model::{Embedder, granite::Granite},
-    protocol::{ItemRef, ItemText, Kind},
+    protocol::{ItemRef, Kind},
+    store::{self, Store},
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use std::{
     collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     thread,
     time::Duration,
 };
@@ -29,7 +29,8 @@ const LOAD_RETRY: Duration = Duration::from_secs(15);
 pub struct ModelScorer {
     /// Set once by the loading thread, only after the model files verified.
     model: Arc<OnceLock<Granite>>,
-    cache: Mutex<VectorCache>,
+    /// The name the model's vectors are stored under in the vault.
+    model_id: String,
     calibration: Calibration,
 }
 
@@ -38,7 +39,7 @@ impl ModelScorer {
     /// and `score` fails. A missing or unverified model is reported on stderr once and
     /// retried every `LOAD_RETRY`, so a daemon started during a download or before a
     /// `fetch --from` repair becomes ready without a restart.
-    pub fn start(pin: &'static ModelPin, model_dir: PathBuf, cache: VectorCache) -> Result<Self> {
+    pub fn start(pin: &'static ModelPin, model_dir: PathBuf) -> Result<Self> {
         let model = Arc::new(OnceLock::new());
         let slot = Arc::clone(&model);
         thread::spawn(move || {
@@ -58,9 +59,21 @@ impl ModelScorer {
                 thread::sleep(LOAD_RETRY);
             }
         });
+        Self::with_model(pin, model)
+    }
+
+    /// Verifies and loads the model now, failing if it cannot: for a one-off command.
+    pub fn load(pin: &'static ModelPin, model_dir: &Path) -> Result<Self> {
+        verify(pin, model_dir)?;
+        let model = OnceLock::new();
+        let _ = model.set(Granite::load(model_dir)?);
+        Self::with_model(pin, Arc::new(model))
+    }
+
+    fn with_model(pin: &ModelPin, model: Arc<OnceLock<Granite>>) -> Result<Self> {
         Ok(Self {
             model,
-            cache: Mutex::new(cache),
+            model_id: pin.id(),
             calibration: Calibration::embedded()?,
         })
     }
@@ -71,15 +84,14 @@ impl ModelScorer {
             .ok_or_else(|| anyhow!("the System 1 model is not loaded"))
     }
 
-    fn embed_and_cache(&self, texts: Vec<ItemText>) -> Result<()> {
+    /// The vector of each of `texts`, in order, embedded as items are.
+    pub fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         let model = self.model()?;
+        let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(EMBED_BATCH) {
-            let inputs: Vec<&str> = batch.iter().map(|text| text.text.as_str()).collect();
-            let vectors = model.embed(&inputs)?;
-            let entries = batch.iter().map(|text| text.hash.clone()).zip(vectors);
-            self.cache.lock().unwrap().insert(entries.collect())?;
+            vectors.extend(model.embed(batch)?);
         }
-        Ok(())
+        Ok(vectors)
     }
 }
 
@@ -88,23 +100,41 @@ impl ItemScorer for ModelScorer {
         self.model.get().is_some()
     }
 
-    fn missing(&self, items: &[ItemRef]) -> Vec<String> {
-        let cache = self.cache.lock().unwrap();
-        items
+    fn backfill(&self, vault: &Path) -> Result<usize> {
+        self.model()?;
+        store::backfill(vault, &self.model_id, |texts| self.embed(texts))
+    }
+
+    fn score(&self, query: &str, vault: &Path, items: &[ItemRef], kind: Kind) -> Result<Outcome> {
+        self.model()?;
+        let keys: Vec<(String, i64)> = items
             .iter()
-            .filter(|item| cache.get(&item.hash).is_none())
-            .map(|item| item.hash.clone())
-            .collect()
-    }
-
-    fn add_texts(&self, texts: Vec<ItemText>) {
-        // The daemon's answer to a failure is the `score` error that follows: no vector.
-        if let Err(err) = self.embed_and_cache(texts) {
-            eprintln!("System 1 could not embed item texts: {err:#}");
+            .map(|item| (item.id.clone(), item.version))
+            .collect();
+        let lookup = Store::vectors(vault, &self.model_id, &keys)?;
+        if lookup.missing {
+            return Ok(Outcome::NotReady);
         }
+        // One entry per text of each item, as `score_vectors` takes them.
+        let vectors: Vec<(String, Vec<f32>)> = lookup
+            .found
+            .into_iter()
+            .flat_map(|(id, slots)| slots.into_iter().map(move |vector| (id.clone(), vector)))
+            .collect();
+        Ok(Outcome::Scores(self.score_vectors(query, &vectors, kind)?))
     }
+}
 
-    fn score(&self, query: &str, items: &[ItemRef], kind: Kind) -> Result<Vec<(String, f32)>> {
+impl ModelScorer {
+    /// `(id, score)` for each distinct id, in order of first appearance, from the head of
+    /// `kind`. `items` holds one vector per text: an item with several texts scores as the
+    /// best of them.
+    pub fn score_vectors(
+        &self,
+        query: &str,
+        items: &[(String, Vec<f32>)],
+        kind: Kind,
+    ) -> Result<Vec<(String, f32)>> {
         let (ids, signals): (Vec<String>, Vec<ItemSignals>) =
             best_per_item(self.chunk_scores(query, items)?)
                 .into_iter()
@@ -121,12 +151,14 @@ impl ItemScorer for ModelScorer {
         let probabilities = self.calibration.head(kind).scores(&signals);
         Ok(ids.into_iter().zip(probabilities).collect())
     }
-}
 
-impl ModelScorer {
-    /// `(id, best cosine over the query's chunks)` for each item, in order: `score` before
-    /// the calibration. The evaluation fits the calibration on these.
-    pub fn raw_scores(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, f32)>> {
+    /// `(id, best cosine over the query's chunks)` for each vector, in order: the score
+    /// before the calibration. The evaluation fits the calibration on these.
+    pub fn raw_scores(
+        &self,
+        query: &str,
+        items: &[(String, Vec<f32>)],
+    ) -> Result<Vec<(String, f32)>> {
         let scores = self.chunk_scores(query, items)?;
         Ok(scores
             .into_iter()
@@ -134,24 +166,24 @@ impl ModelScorer {
             .collect())
     }
 
-    /// `(id, cosine of each chunk of the query)` for each item, in order.
-    pub fn chunk_scores(&self, query: &str, items: &[ItemRef]) -> Result<Vec<(String, Vec<f32>)>> {
+    /// `(id, cosine of each chunk of the query)` for each vector, in order.
+    pub fn chunk_scores(
+        &self,
+        query: &str,
+        items: &[(String, Vec<f32>)],
+    ) -> Result<Vec<(String, Vec<f32>)>> {
         let model = self.model()?;
         let chunks = chunks(query);
         let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
         // One forward pass for every chunk: granite embeds a query as it embeds an item.
         let query_vectors = model.embed(&chunks)?;
-        let cache = self.cache.lock().unwrap();
-        items
+        Ok(items
             .iter()
-            .map(|item| {
-                let Some(vector) = cache.get(&item.hash) else {
-                    bail!("no vector for {}", item.id);
-                };
+            .map(|(id, vector)| {
                 let cosines = query_vectors.iter().map(|chunk| dot(chunk, vector));
-                Ok((item.id.clone(), cosines.collect()))
+                (id.clone(), cosines.collect())
             })
-            .collect()
+            .collect())
     }
 }
 

@@ -136,7 +136,7 @@ fn main() -> Result<()> {
             System1Command::Remove => system1::install::remove()?,
             System1Command::Enable => system1::enable()?,
             System1Command::Disable => system1::disable()?,
-            System1Command::Status => system1::status()?,
+            System1Command::Status => system1::status(&db_path(&cli.db)?)?,
         },
         Command::Setup(args) => setup::run(args.with_default_db(cli.db))?,
         Command::Serve { project, client } => {

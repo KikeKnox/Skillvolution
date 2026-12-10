@@ -3,17 +3,15 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use skillvolution_system1::{
-    cache::{ITEM_TEXT_VERSION, VectorCache},
-    daemon::{self, ItemScorer},
+    daemon::{self, ItemScorer, Outcome},
     engine::ModelScorer,
     fetch::{self, MODEL},
     paths::system1_dir,
-    protocol::{ItemRef, ItemText, Kind},
+    protocol::{ItemRef, Kind},
+    store::{self, Store},
 };
 use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::Mutex,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -36,6 +34,11 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         from: Option<PathBuf>,
     },
+    /// Compute the item vectors a vault lacks and drop the stale ones.
+    Backfill {
+        #[arg(long, value_name = "PATH")]
+        vault: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -50,6 +53,7 @@ fn main() -> Result<()> {
             println!("model verified in {}", dir.display());
             Ok(())
         }
+        Command::Backfill { vault } => backfill(&vault),
     }
 }
 
@@ -63,13 +67,26 @@ fn serve() -> Result<()> {
         Ok(ms) => Duration::from_millis(ms.parse()?),
         Err(_) => GRACE,
     };
+    let home = system1_dir()?;
+    // Where item vectors were kept before they moved to the vault. Best effort: a leftover
+    // only takes space.
+    let _ = std::fs::remove_dir_all(home.join("cache"));
     if fake() {
         return daemon::serve(Box::new(FakeScorer::new(fake_ready_delay()?)), grace);
     }
-    let home = system1_dir()?;
-    let cache = VectorCache::open(&home.join("cache"), &MODEL.id(), ITEM_TEXT_VERSION)?;
-    let scorer = ModelScorer::start(&MODEL, MODEL.dir(&home.join("models")), cache)?;
+    let scorer = ModelScorer::start(&MODEL, MODEL.dir(&home.join("models")))?;
     daemon::serve(Box::new(scorer), grace)
+}
+
+fn backfill(vault: &Path) -> Result<()> {
+    let computed = if fake() {
+        FakeScorer::new(Duration::ZERO).backfill(vault)?
+    } else {
+        let models = system1_dir()?.join("models");
+        ModelScorer::load(&MODEL, &MODEL.dir(&models))?.backfill(vault)?
+    };
+    println!("vectors: {computed} computed");
+    Ok(())
 }
 
 /// Test-only: how long the fake scorer takes to become ready, as the real model does while
@@ -81,16 +98,20 @@ fn fake_ready_delay() -> Result<Duration> {
     }
 }
 
-/// A deterministic scorer for tests: the fraction of the query's words found in the item's text.
+/// The name the fake's vectors are stored under.
+const FAKE_MODEL: &str = "fake/feature-hashing@1";
+const FAKE_DIM: usize = 256;
+
+/// A deterministic scorer for tests, with vectors in the vault as the real one: a text is its
+/// bag of words hashed into `FAKE_DIM` buckets, and an item scores its best cosine with the
+/// query (no calibration).
 struct FakeScorer {
-    texts: Mutex<HashMap<String, String>>,
     ready_at: Instant,
 }
 
 impl FakeScorer {
     fn new(ready_delay: Duration) -> Self {
         FakeScorer {
-            texts: Mutex::default(),
             ready_at: Instant::now() + ready_delay,
         }
     }
@@ -101,46 +122,58 @@ impl ItemScorer for FakeScorer {
         Instant::now() >= self.ready_at
     }
 
-    fn missing(&self, items: &[ItemRef]) -> Vec<String> {
-        let texts = self.texts.lock().unwrap();
-        items
-            .iter()
-            .filter(|item| !texts.contains_key(&item.hash))
-            .map(|item| item.hash.clone())
-            .collect()
+    fn backfill(&self, vault: &Path) -> Result<usize> {
+        store::backfill(vault, FAKE_MODEL, |texts| {
+            Ok(texts.iter().map(|text| fake_embed(text)).collect())
+        })
     }
 
-    fn add_texts(&self, texts: Vec<ItemText>) {
-        let mut known = self.texts.lock().unwrap();
-        known.extend(texts.into_iter().map(|text| (text.hash, text.text)));
-    }
-
-    fn score(&self, query: &str, items: &[ItemRef], _kind: Kind) -> Result<Vec<(String, f32)>> {
+    fn score(&self, query: &str, vault: &Path, items: &[ItemRef], _kind: Kind) -> Result<Outcome> {
         if !self.ready() {
             bail!("the System 1 model is not loaded");
         }
-        let texts = self.texts.lock().unwrap();
-        let query = words(query);
+        let keys: Vec<(String, i64)> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.version))
+            .collect();
+        let lookup = Store::vectors(vault, FAKE_MODEL, &keys)?;
+        if lookup.missing {
+            return Ok(Outcome::NotReady);
+        }
+        let query = fake_embed(query);
         let mut scores: Vec<(String, f32)> = Vec::new();
-        for item in items {
-            let Some(text) = texts.get(&item.hash) else {
-                bail!("no text for {}", item.id);
-            };
-            let text = words(text);
-            let found = query.iter().filter(|word| text.contains(word)).count();
-            let score = found as f32 / query.len().max(1) as f32;
-            match scores.iter_mut().find(|(id, _)| *id == item.id) {
+        for (id, vectors) in lookup.found {
+            let score = vectors
+                .iter()
+                .map(|vector| query.iter().zip(vector).map(|(x, y)| x * y).sum())
+                .fold(f32::NEG_INFINITY, f32::max);
+            match scores.iter_mut().find(|(seen, _)| *seen == id) {
                 Some((_, best)) => *best = best.max(score),
-                None => scores.push((item.id.clone(), score)),
+                None => scores.push((id, score)),
             }
         }
-        Ok(scores)
+        Ok(Outcome::Scores(scores))
     }
 }
 
-fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+/// The lowercase words of `text` counted into buckets by their FNV-1a hash, L2-normalised.
+fn fake_embed(text: &str) -> Vec<f32> {
+    let mut vector = vec![0.0f32; FAKE_DIM];
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        let hash = word
+            .to_lowercase()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        vector[(hash % FAKE_DIM as u64) as usize] += 1.0;
+    }
+    let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        vector.iter_mut().for_each(|x| *x /= norm);
+    }
+    vector
 }

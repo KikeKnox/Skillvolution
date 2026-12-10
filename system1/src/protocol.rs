@@ -1,5 +1,6 @@
 //! The messages between a client and the System 1 daemon: one JSON object per line, such as
-//! `{"hello":{"version":"0.7.3"}}`. Every request gets exactly one response.
+//! `{"hello":{"version":"0.7.3","vault":"/home/me/.skillvolution/skills.db"}}`. Every request
+//! gets exactly one response.
 //!
 //! Externally tagged on purpose: an internally tagged enum buffers its fields, and with
 //! serde_json's `arbitrary_precision` (on in the main crate) buffered numbers no longer
@@ -39,35 +40,24 @@ pub enum Kind {
     Agent,
 }
 
-/// An item to score, named by its content hash so the daemon can cache its text and vectors.
+/// An item to score: a revision of a skill or agent, whose vectors the daemon reads from the
+/// vault.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemRef {
     pub id: String,
     pub version: i64,
-    pub hash: String,
-}
-
-/// The text of an item the daemon asked for with `NeedTexts`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ItemText {
-    pub hash: String,
-    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
-    Hello {
-        version: String,
-    },
+    /// Answered at once; it also starts filling the vectors `vault` lacks, in the background.
+    Hello { version: String, vault: String },
     Score {
         query: String,
-        items: Vec<ItemRef>,
+        vault: String,
         kind: Kind,
-    },
-    /// The answer to `NeedTexts`; the daemon then scores the pending `Score`.
-    Texts {
-        texts: Vec<ItemText>,
+        items: Vec<ItemRef>,
     },
     /// Asks the daemon to exit, whoever else is connected.
     Shutdown,
@@ -81,13 +71,12 @@ pub enum Response {
         ready: bool,
     },
     /// `(id, score)` for each distinct id among the request's items, in the order each id first
-    /// appears: an item sent as several texts gets one score.
+    /// appears.
     Scores {
         scores: Vec<(String, f32)>,
     },
-    NeedTexts {
-        hashes: Vec<String>,
-    },
+    /// Some item has no vector yet: the daemon is filling them in the background.
+    NotReady,
     Error {
         message: String,
     },
@@ -117,13 +106,14 @@ mod tests {
         for kind in [Kind::Skill, Kind::Agent] {
             let request = Request::Score {
                 query: "q".into(),
-                items: Vec::new(),
+                vault: "/v.db".into(),
                 kind,
+                items: Vec::new(),
             };
             let line = serde_json::to_string(&request).unwrap();
             assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
         }
-        let agent = r#"{"score":{"query":"q","items":[],"kind":"agent"}}"#;
+        let agent = r#"{"score":{"query":"q","vault":"/v.db","kind":"agent","items":[]}}"#;
         assert!(matches!(
             serde_json::from_str(agent),
             Ok(Request::Score {

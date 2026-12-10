@@ -12,16 +12,22 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use skillvolution_system1::{
-    cache::{ITEM_TEXT_VERSION, VectorCache},
     calibration::{self, BM25_NOT_SENT, Calibration},
     daemon::ItemScorer,
     engine::ModelScorer,
     features::{Feature, Head, ItemSignals, feature_rows},
     fetch::MODEL,
     model::{Scorer, gte_reranker::GteReranker},
-    protocol::{ItemRef, ItemText, Kind, THRESHOLD, item_texts, shown_score},
+    protocol::{Kind, THRESHOLD, item_texts, shown_score},
 };
-use std::{collections::BTreeSet, fs, path::Path, thread::sleep, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::Path,
+    sync::Mutex,
+    thread::sleep,
+    time::Duration,
+};
 
 /// Configuration B reranks this many of the best embedding matches.
 const RERANK_TOP: usize = 15;
@@ -59,21 +65,19 @@ pub trait Similarity {
 /// Configuration A: granite embeddings, as the daemon scores them.
 pub struct Granite {
     scorer: ModelScorer,
-    // Keeps the vector cache's files alive for as long as the scorer uses them.
-    _cache_dir: tempfile::TempDir,
+    /// The vector of each text embedded so far, by the text's hash, in memory only.
+    vectors: Mutex<HashMap<String, Vec<f32>>>,
 }
 
 impl Granite {
     /// Loads the model from `model_dir`, which must pass the pin's verification.
     pub fn load(model_dir: &Path) -> Result<Self> {
-        let cache_dir = tempfile::tempdir()?;
-        let cache = VectorCache::open(cache_dir.path(), &MODEL.id(), ITEM_TEXT_VERSION)?;
-        let scorer = ModelScorer::start(&MODEL, model_dir.to_path_buf(), cache)?;
+        let scorer = ModelScorer::start(&MODEL, model_dir.to_path_buf())?;
         for _ in 0..600 {
             if scorer.ready() {
                 return Ok(Self {
                     scorer,
-                    _cache_dir: cache_dir,
+                    vectors: Mutex::default(),
                 });
             }
             sleep(Duration::from_millis(100));
@@ -86,71 +90,58 @@ impl Granite {
 
     /// The cosine of each chunk of `query` against each text, in order.
     pub fn chunk_similarities(&self, query: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let refs = self.embedded_refs(texts);
-        let scores = self.scorer.chunk_scores(query, &refs)?;
+        let vectors = self.with_vectors(texts.iter().map(|text| ("", text.as_str())))?;
+        let scores = self.scorer.chunk_scores(query, &vectors)?;
         Ok(scores.into_iter().map(|(_, chunks)| chunks).collect())
     }
 
-    /// `texts` as items named by their hash, embedding the ones not in the cache yet.
-    fn embedded_refs(&self, texts: &[String]) -> Vec<ItemRef> {
-        let entries: Vec<(ItemRef, &str)> = texts
+    /// Each `(id, text)` as `(id, vector of the text)`, embedding the texts not seen yet.
+    fn with_vectors<'a>(
+        &self,
+        entries: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Vec<(String, Vec<f32>)>> {
+        let entries: Vec<(&str, &str)> = entries.collect();
+        let mut known = self.vectors.lock().unwrap();
+        let missing: Vec<&str> = entries
             .iter()
-            .map(|text| (text_ref("", 0, text), text.as_str()))
+            .map(|(_, text)| *text)
+            .filter(|text| !known.contains_key(&text_hash(text)))
             .collect();
-        self.embed_missing(&entries);
-        entries.into_iter().map(|(item, _)| item).collect()
-    }
-
-    /// Embeds the texts of `entries` that the cache does not have yet.
-    fn embed_missing(&self, entries: &[(ItemRef, &str)]) {
-        let refs: Vec<ItemRef> = entries.iter().map(|(item, _)| item.clone()).collect();
-        let missing: BTreeSet<String> = self.scorer.missing(&refs).into_iter().collect();
-        let new_texts = entries
+        let vectors = self.scorer.embed(&missing)?;
+        for (text, vector) in missing.iter().zip(vectors) {
+            known.entry(text_hash(text)).or_insert(vector);
+        }
+        Ok(entries
             .iter()
-            .filter(|(item, _)| missing.contains(&item.hash))
-            .map(|(item, text)| ItemText {
-                hash: item.hash.clone(),
-                text: (*text).to_owned(),
-            })
-            .collect();
-        self.scorer.add_texts(new_texts);
+            .map(|(id, text)| ((*id).to_owned(), known[&text_hash(text)].clone()))
+            .collect())
     }
 }
 
-/// The reference to one text of an item, named by the text's hash as the MCP names it.
-fn text_ref(id: &str, version: i64, text: &str) -> ItemRef {
-    ItemRef {
-        id: id.to_owned(),
-        version,
-        hash: format!("{:x}", Sha256::digest(text.as_bytes())),
-    }
+fn text_hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 impl Similarity for Granite {
     fn similarities(&self, query: &str, texts: &[String]) -> Result<Vec<f32>> {
-        let refs = self.embedded_refs(texts);
-        let scores = self.scorer.raw_scores(query, &refs)?;
+        let vectors = self.with_vectors(texts.iter().map(|text| ("", text.as_str())))?;
+        let scores = self.scorer.raw_scores(query, &vectors)?;
         Ok(scores.into_iter().map(|(_, score)| score).collect())
     }
 
-    /// Scores as the MCP does: every text of every item through `ModelScorer::score` with the
-    /// calibration it ships with, so `head` is not used.
+    /// Scores as the daemon does: every text of every item through
+    /// `ModelScorer::score_vectors` with the calibration it ships with, so `head` is not used.
     fn probabilities(&self, query: &str, items: &[Item], _head: &Head) -> Result<Vec<f32>> {
-        let entries: Vec<(ItemRef, String)> = items
+        let texts: Vec<(&str, String)> = items
             .iter()
             .flat_map(|item| {
                 item_texts(&item.description, &item.tags, &item.content)
                     .into_iter()
-                    .map(|text| (text_ref(&item.id, item.version, &text), text))
+                    .map(|text| (item.id.as_str(), text))
             })
             .collect();
-        let borrowed: Vec<(ItemRef, &str)> = entries
-            .iter()
-            .map(|(item, text)| (item.clone(), text.as_str()))
-            .collect();
-        self.embed_missing(&borrowed);
-        let refs: Vec<ItemRef> = entries.into_iter().map(|(item, _)| item).collect();
-        let scores = self.scorer.score(query, &refs, Kind::Skill)?;
+        let vectors = self.with_vectors(texts.iter().map(|(id, text)| (*id, text.as_str())))?;
+        let scores = self.scorer.score_vectors(query, &vectors, Kind::Skill)?;
         Ok(scores.into_iter().map(|(_, p)| p).collect())
     }
 }
