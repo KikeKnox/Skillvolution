@@ -54,6 +54,11 @@ pub struct Vault {
 }
 
 impl Vault {
+    /// The database file this vault opened.
+    pub fn path(&self) -> &Path {
+        self.conn.path().map(Path::new).expect("a vault is a file")
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;

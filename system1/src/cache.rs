@@ -10,9 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Bump when the texts embedded for an item change (description + tags, body prefix), so
-/// vectors made from the old texts are never reused.
-pub const ITEM_TEXT_VERSION: u32 = 2;
+pub use crate::protocol::TEXT_VERSION as ITEM_TEXT_VERSION;
 
 pub struct VectorCache {
     vectors: HashMap<String, Vec<f32>>,

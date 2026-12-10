@@ -1248,7 +1248,7 @@ fn new_databases_are_stamped_with_the_version_and_application_id() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("skills.db");
     drop(Vault::open(&path).unwrap());
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     assert_eq!(pragma(&path, "application_id"), APPLICATION_ID);
 }
 
@@ -1256,7 +1256,7 @@ fn new_databases_are_stamped_with_the_version_and_application_id() {
 fn migrates_a_v1_database_to_v8() {
     let (_dir, path) = legacy_database(1);
     let vault = Vault::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     assert_eq!(pragma(&path, "application_id"), APPLICATION_ID);
     // v1 defaulted new revisions to draft; the v5 rebuild drops that too.
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -1279,7 +1279,7 @@ fn migrates_a_v1_database_to_v8() {
 fn migrates_a_v2_database_to_v8_preserving_data() {
     let (_dir, path) = legacy_database(2);
     let mut vault = Vault::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     assert_eq!(pragma(&path, "application_id"), APPLICATION_ID);
 
     // Revisions survive; the legacy draft is retired.
@@ -1353,7 +1353,7 @@ fn migrates_a_v3_database_to_v8_with_loads_and_inherited_records() {
     drop(conn);
 
     let vault = Vault::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let page = vault.search("", None, 20, 0).unwrap();
     assert_eq!(
         ids(&page),
@@ -1378,6 +1378,7 @@ fn strip_v6(conn: &rusqlite::Connection) {
     let view = schema_sql(conn, "current_skills").replace(", s.kind, r.meta", "");
     conn.execute_batch(&format!(
         "DROP VIEW current_skills;
+         DROP TABLE vectors;
          DROP TABLE client_models;
          DROP TABLE client_versions;
          DROP TABLE event_counts; DROP TABLE event_totals;
@@ -1403,7 +1404,7 @@ fn migrates_a_v5_database_to_v8_keeping_skills_as_skills() {
     drop(conn);
 
     let vault = Vault::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let skill = vault.get("skill", None, None).unwrap();
     assert_eq!((skill.kind.as_str(), skill.meta.is_none()), ("skill", true));
     assert_eq!(ids(&vault.search("", None, 20, 0).unwrap()), ["skill"]);
@@ -1428,7 +1429,7 @@ fn migrates_a_v7_database_adding_events() {
     drop(Vault::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE event_counts; DROP TABLE event_totals; DROP TABLE events; DROP TABLE vault_meta; DROP TABLE client_models;
+        "DROP TABLE vectors; DROP TABLE event_counts; DROP TABLE event_totals; DROP TABLE events; DROP TABLE vault_meta; DROP TABLE client_models;
          CREATE TABLE agent_models (
              client TEXT NOT NULL,
              tier TEXT NOT NULL CHECK(tier IN ('high', 'mid', 'low')),
@@ -1442,7 +1443,7 @@ fn migrates_a_v7_database_adding_events() {
     drop(conn);
 
     drop(Vault::open(&path).unwrap());
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let conn = rusqlite::Connection::open(&path).unwrap();
     let columns: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('events') ORDER BY cid")
@@ -1511,7 +1512,7 @@ fn migrating_a_v9_database_with_events_of_unexpected_json_shapes_succeeds() {
     drop(Vault::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TRIGGER events_count; DROP TABLE event_counts; DROP TABLE event_totals;",
+        "DROP TABLE vectors; DROP TRIGGER events_count; DROP TABLE event_counts; DROP TABLE event_totals;",
     )
     .unwrap();
     conn.execute_batch(ODD_EVENTS).unwrap();
@@ -1520,7 +1521,7 @@ fn migrating_a_v9_database_with_events_of_unexpected_json_shapes_succeeds() {
 
     drop(Vault::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     assert_eq!(suggested_subjects(&conn), [("ok".to_owned(), 1)]);
 }
 
@@ -1533,7 +1534,7 @@ fn migrates_a_v9_database_backfilling_event_counts_from_kept_events() {
     drop(Vault::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
-        r#"DROP TRIGGER events_count; DROP TABLE event_counts; DROP TABLE event_totals;
+        r#"DROP TABLE vectors; DROP TRIGGER events_count; DROP TABLE event_counts; DROP TABLE event_totals;
            INSERT INTO events (at, kind, client, project, subject, version) VALUES
              ('2099-01-01T10:00:00Z', 'load', 'codex', 'p', 'skill', 1),
              ('2099-01-01T11:00:00Z', 'load', 'codex', 'p', 'skill', 1),
@@ -1548,7 +1549,7 @@ fn migrates_a_v9_database_backfilling_event_counts_from_kept_events() {
     drop(conn);
 
     drop(Vault::open(&path).unwrap());
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let conn = rusqlite::Connection::open(&path).unwrap();
     let fresh_conn = rusqlite::Connection::open(&fresh).unwrap();
     // Same definitions as a new vault, up to indentation.
@@ -1684,7 +1685,7 @@ fn migrates_a_v6_database_adding_client_versions_and_keeping_agent_models() {
     drop(Vault::open(&path).unwrap());
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE client_versions; DROP TABLE event_counts; DROP TABLE event_totals; DROP TABLE events; DROP TABLE vault_meta;",
+        "DROP TABLE vectors; DROP TABLE client_versions; DROP TABLE event_counts; DROP TABLE event_totals; DROP TABLE events; DROP TABLE vault_meta;",
     )
         .unwrap();
     conn.execute_batch(
@@ -1704,7 +1705,7 @@ fn migrates_a_v6_database_adding_client_versions_and_keeping_agent_models() {
     drop(conn);
 
     let vault = Vault::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let rows = vault.client_models().unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -1803,7 +1804,7 @@ fn migrates_a_v4_database_retiring_draft_and_rejected_revisions() {
     drop(conn);
 
     let vault = Vault::open(&path).unwrap();
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let draft = vault.inspect("skill", 2).unwrap();
     assert_eq!(draft.status, "superseded");
     assert_eq!(draft.review_note.as_deref(), Some("legacy draft"));
@@ -1888,7 +1889,7 @@ fn migration_tolerates_foreign_key_violations_already_in_the_vault() {
     drop(conn);
 
     drop(Vault::open(&path).unwrap());
-    assert_eq!(pragma(&path, "user_version"), 10);
+    assert_eq!(pragma(&path, "user_version"), 11);
     let conn = rusqlite::Connection::open(&path).unwrap();
     let orphans: i64 = conn
         .query_row(
@@ -2175,4 +2176,59 @@ fn client_models_set_replaces_priority_zero_and_enable_disable_remove_select_row
     assert!(vault.unset_agent_model("claude-code", "mid").unwrap());
     assert!(vault.client_models().unwrap().is_empty());
     assert!(!vault.unset_agent_model("claude-code", "mid").unwrap());
+}
+
+// --- vectors -------------------------------------------------------------
+
+const INSERT_VECTOR: &str =
+    "INSERT INTO vectors (id, version, slot, model, text_version, dim, vector)
+    VALUES ('skill-a', 1, 0, 'model', 2, 1, x'00000000')";
+
+#[test]
+fn a_new_and_a_migrated_vault_have_the_vectors_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh.db");
+    drop(Vault::open(&fresh).unwrap());
+    let migrated = dir.path().join("migrated.db");
+    drop(Vault::open(&migrated).unwrap());
+    let conn = rusqlite::Connection::open(&migrated).unwrap();
+    conn.execute_batch("DROP TABLE vectors").unwrap();
+    conn.pragma_update(None, "user_version", 10).unwrap();
+    drop(conn);
+
+    drop(Vault::open(&migrated).unwrap());
+    assert_eq!(pragma(&migrated, "user_version"), 11);
+    let words = |sql: String| sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        words(schema_sql(
+            &rusqlite::Connection::open(&migrated).unwrap(),
+            "vectors"
+        )),
+        words(schema_sql(
+            &rusqlite::Connection::open(&fresh).unwrap(),
+            "vectors"
+        )),
+    );
+}
+
+#[test]
+fn purging_a_skill_removes_its_vectors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skills.db");
+    let mut vault = Vault::open(&path).unwrap();
+    Draft::new("skill-a").propose(&mut vault);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(INSERT_VECTOR, []).unwrap();
+
+    vault.purge("skill-a", None).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM vectors", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn the_vault_reports_the_path_it_opened() {
+    let (dir, vault) = open();
+    assert_eq!(vault.path(), dir.path().join("skills.db"));
 }

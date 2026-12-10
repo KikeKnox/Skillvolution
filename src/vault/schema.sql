@@ -264,3 +264,18 @@ CREATE TABLE vault_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- System 1's item vectors, one per text slot of a revision (see `protocol::item_texts`),
+-- written only by the daemon. Machine-local: not exported or imported. Rows go with their
+-- revision.
+CREATE TABLE vectors (
+    id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    slot INTEGER NOT NULL CHECK(slot IN (0, 1)),
+    model TEXT NOT NULL,
+    text_version INTEGER NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    PRIMARY KEY (id, version, slot, model, text_version),
+    FOREIGN KEY (id, version) REFERENCES revisions(id, version) ON DELETE CASCADE
+);

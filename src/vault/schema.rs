@@ -361,6 +361,18 @@ const MIGRATIONS: &[&str] = &[
             first_at = min(first_at, excluded.first_at),
             last_at = max(last_at, excluded.last_at);
     END;",
+    // v11: System 1's item vectors, written by its daemon and dropped with their revision.
+    "CREATE TABLE vectors (
+        id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        slot INTEGER NOT NULL CHECK(slot IN (0, 1)),
+        model TEXT NOT NULL,
+        text_version INTEGER NOT NULL,
+        dim INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        PRIMARY KEY (id, version, slot, model, text_version),
+        FOREIGN KEY (id, version) REFERENCES revisions(id, version) ON DELETE CASCADE
+    );",
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64 + 1;
 /// `PRAGMA application_id` of a Skillvolution vault ("SKV1"), so another
@@ -446,4 +458,17 @@ fn migrate_locked(conn: &Connection) -> Result<()> {
 fn schema_stamp(conn: &Connection) -> Result<(i64, i64)> {
     let read = |name| conn.pragma_query_value(None, name, |row| row.get(0));
     Ok((read("user_version")?, read("application_id")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_protocol_schema_constant_matches_the_vault() {
+        assert_eq!(
+            skillvolution_system1::protocol::VAULT_SCHEMA_VERSION,
+            schema_version()
+        );
+    }
 }

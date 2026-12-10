@@ -7,6 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The vault schema version this build of Skillvolution expects; a test in the main crate keeps
+/// it equal to the vault's own, so the daemon can tell a vault it can read from one it cannot.
+pub const VAULT_SCHEMA_VERSION: i64 = 11;
+/// Bump when the texts embedded for an item change (`item_texts`), so vectors made from the old
+/// texts are never reused.
+pub const TEXT_VERSION: u32 = 2;
 /// The lowest score, as `shown_score` gives it, that counts as a match.
 pub const THRESHOLD: f64 = 0.350;
 /// How much of an item's body is scored.
@@ -14,7 +20,7 @@ pub const BODY_CHARS: usize = 2000;
 
 /// The texts System 1 scores for an item: its description with its tags, and the start of its
 /// body. The item scores as the best of them. Changing them calls for a new
-/// `cache::ITEM_TEXT_VERSION`.
+/// `TEXT_VERSION`.
 pub fn item_texts(description: &str, tags: &[String], body: &str) -> Vec<String> {
     let body: String = body.chars().take(BODY_CHARS).collect();
     vec![format!("{description}\n{}", tags.join(" ")), body]
