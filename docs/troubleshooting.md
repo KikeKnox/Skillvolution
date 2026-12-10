@@ -89,23 +89,29 @@ sanitized directory name differs (see
 The `prompt` hook prints nothing unless a skill clears its gate, so silence is often
 correct. Check, in order:
 
-- **Too few keywords.** After English/Spanish filler words, words under 3 characters (bar ci, go, js, ts, ui, db, os, ai and similar 2-letter tech terms),
+- **Too few keywords.** After filler words (those in 60% or more of your skills; there are no word lists), words under 3 characters (bar ci, go, js, ts, ui, db, os, ai and similar 2-letter tech terms),
   and repeats are dropped, the prompt needs at least 2 keywords. "hola, tests" leaves
   one (`tests`), so it is never searched; name the tool and the symptom.
 - **Not enough specific words in the skill's metadata.** A hit counts only when at
   least two distinct keywords match its id, tags, or description, in two different
   places: the whole id, one whole tag, and each description token are one place each,
   so "docker compose" matching only the tag `docker-compose` (or only a hyphenated id)
-  counts once. Generic developer words (fix, test, build, error, file, script, run,
-  add, create, update, change, code, app, write, work, issue, problem, set) never
-  count. A body-only match is not suggested. Spanish words count through their English
-  translation when the built-in dictionary knows them, as whole words; an unknown
-  Spanish word still has to prefix a word of the skill. Name the tool and the symptom:
-  "docker container restart loop" clears the gate where "fix the docker error" doesn't.
-- **A stronger match crowded it out.** Only the top 5 search hits are judged, and a hit
-  scoring under half the top hit's score is dropped, so a skill sharing a word or two
-  with a much closer match is not suggested alongside it. `skillvolution search` with
-  the same words shows the ranking.
+  counts once. Generic words (in a quarter or more of your skills: typically fix, test,
+  build, error, file) never count. A body-only match is not suggested.
+  Name the tool and the symptom: "docker container restart loop" clears the gate where
+  "fix the docker error" doesn't.
+- **The prompt is not in your skills' language.** Without System 1 there is no
+  translation: a Spanish prompt gets no suggestion from skills written in English, and
+  no `suggest` event is recorded. Install System 1 (`skillvolution system1 install`), or
+  ask the agent to search in English.
+- **A stronger match crowded it out.** A hit scoring under half the top hit's score is
+  dropped, so a skill sharing a word or two with a much closer match is not suggested
+  alongside it. `skillvolution search` with the same words shows the ranking.
+- **System 1 is slow or is skipped.** The hook asks a running daemon once and waits at
+  most `hook_score_wait_ms` (default 3250); a miss, or a daemon not running, falls back to
+  the keyword path at once. If it feels slow on very long prompts, lower that key (see
+  [configuration.md](configuration.md#system-1)). `skillvolution system1 status` names an
+  invalid value.
 - **The skill is failing.** A skill whose current version has two or more net
   failures (failed minus helped) is never suggested; `skillvolution outcomes --failing`
   lists them.

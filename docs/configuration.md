@@ -105,6 +105,9 @@ warning.
 # ~/.skillvolution/config.toml
 [system1]
 enabled = true
+hello_wait_ms = 200         # optional: connecting to the daemon and asking if its model is loaded
+hook_score_wait_ms = 3250   # optional: the per-prompt hook's one scoring request
+search_wait_ms = 2000       # optional: search_skills / search_agents
 ```
 
 `enabled` turns on the local semantic ranking of `search_skills` and `search_agents`
@@ -116,6 +119,14 @@ otherwise, so the search tools ask for work descriptions). System 1 also needs t
 binary at
 `~/.skillvolution/system1/bin/`: enabled without it, the search stays lexical. The model
 lives in `~/.skillvolution/system1/models/`.
+
+The three `*_wait_ms` keys are how long each caller waits for the daemon, in milliseconds,
+integers from 1 to 60000; the values above are the defaults. `hook_score_wait_ms` is the
+measured worst case (p99 on a Ryzen 7 7435HS, prompts at the 16,384-character limit) times
+1.5. If the hook feels slow on very long prompts on your machine, lower it: those prompts
+use the keyword path instead. An invalid value only disables System 1 (searches and the hook
+go lexical); `skillvolution system1 status` and `doctor` name the key and the file. The
+per-prompt hook uses System 1 only when it is already running; it never starts it.
 
 ## Project key
 

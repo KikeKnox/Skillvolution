@@ -31,7 +31,7 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `hook/` | The hook implementations, split by job: `mod.rs` (re-exports), `suggest.rs` (prompt keywords, relevance gate, `prompt`), `synonyms.rs` (the Spanish to English table and inflections), `session.rs` (`session-start` catalog), `reminder.rs` (Stop and review reminders, Claude transcript scan, work/delegation tools), `clients.rs` (Devin and the flag-tracked clients: `tool-use`, `stop`, `session-end`, `approve`) |
+| `hook/` | The hook implementations, split by job: `mod.rs` (re-exports), `suggest.rs` (System 1 first, then prompt keywords, relevance gate, `prompt`), `session.rs` (`session-start` catalog), `reminder.rs` (Stop and review reminders, Claude transcript scan, work/delegation tools), `clients.rs` (Devin and the flag-tracked clients: `tool-use`, `stop`, `session-end`, `approve`) |
 
 ### Vault
 
@@ -155,7 +155,21 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   `[system1] enabled` and the binary present). If so, `search_skills` and `search_agents`
   take a description of up to 2,000 characters and return the items with a calibrated score of 0.350 or
   more (each item scored as the better of its description-and-tags text and its body text) with `engine: "system1"`; otherwise they use the lexical ranking below with
-  `engine: "lexical"`.
+  `engine: "lexical"`. Both wait on the daemon at most `search_wait_ms`.
+- **Waits.** `[system1]` in `config.toml` may set `hello_wait_ms` (200), `hook_score_wait_ms`
+  (3250: the measured worst case, a prompt at the 8 chunk cap, p99 on a Ryzen 7 7435HS,
+  times 1.5) and `search_wait_ms` (2000), integers from 1 to 60000, read by `system1::Waits`.
+  An invalid value disables System 1 (the callers go lexical) and `system1 status` and
+  `doctor` name the key and file.
+- **Hook.** `hook prompt` calls `suggest::system1_skills` first when System 1 is enabled: it
+  connects without ever spawning the daemon, requires a ready model, sends the prompt (cut
+  to 8 chunks of 512 tokens, 16,384 characters) with the ids and versions of the skills
+  visible to the project, and takes every skill scoring 0.350 or more, with its score, no
+  count cap, minus those the net-failure and net-not-applicable filters exclude. Any
+  failure, a `NotReady`, or a wait longer than `hook_score_wait_ms` returns to the lexical
+  path at once, never retrying. The daemon wait is at most `hello_wait_ms +
+  hook_score_wait_ms`; the vault listing and the lexical fallback are extra. The `suggest`
+  event records `engine` (`system1` or `lexical`).
 - **Update.** `update` runs the new binary's `system1 install` when System 1 is
   installed, so client and daemon never differ in version.
 
@@ -252,52 +266,60 @@ skills by track record. The `session_start` event records `lean`.
 the session start alone rarely surfaces the right skill. The hook reads the payload's `prompt`
 field and runs, in `hook/suggest.rs`:
 
+0. **System 1** — when enabled (see [System 1](#system-1)), the hook first asks the running
+   daemon; every skill at 0.350 or more is the result, with its score, then jump to step 7.
+   Not installed, disabled, not running, not ready, a failed or late answer: steps 1 to 6.
 1. **Keywords** — split on non-alphanumerics, lowercase and fold Latin diacritics (the
-   same folding FTS5's `remove_diacritics 2` does), then drop English and Spanish
-   stopwords (including `use` and `when`, which start every skill description), tokens
-   shorter than 3 characters (except 2-letter tech terms such as `ci`, `go`, `js`, `ui`, `db`, which match whole words only) or longer than 30 bytes (hashes, paths), and repeats.
-   First-seen order, capped at 16 keywords.
-2. **Minimum** — fewer than 2 keywords means no search and no output.
-3. **Translation** — a keyword found in `ES_EN`, a const Spanish→English table of about
-   470 developer words (`contenedor` → container, `despliegue` → deploy, `colgado` →
-   hang), is replaced by its English translations, so Spanish prompts reach the
-   (English) skills and a Spanish word stops prefix-matching unrelated English
-   (`genera` → generation). Inflected forms are looked up by stripping a Spanish ending
-   (`ES_INFLECTIONS`: `fallan` → `fallar`, `contenedores` → `contenedor`, `vieja` →
-   `viejo`); a word with no entry is never altered. Spanish words that are common
-   English words (`red`, `once`, `come`, `pie`, `sin`) are not keys, and English words
-   an ending rule would misread (`cargo` as a form of `carga`) are pinned untranslated.
-4. **Search** — the keywords (translations in place of their Spanish words) go through
-   the normal `search` (project-scoped, outcome ranked); the top 5 hits are candidates.
-5. **Cutoff** — a candidate scoring below half the top candidate's ranked score is
-   dropped: it matched a word or two where the top hit matched the gist, and such hits
-   are what crowded suggestions with same-domain skills. The score rides along on
-   `SkillMetadata` (`#[serde(skip)]`, never serialized).
-6. **Gate** — bm25 depends on the whole corpus, so a hit is re-checked against its own
+   same folding FTS5's `remove_diacritics 2` does), then drop tokens shorter than 3
+   characters (except 2-letter tech terms such as `ci`, `go`, `js`, `ui`, `db` that are
+   whole vault terms, matched as whole words only) or longer than 30 bytes (hashes, paths),
+   vault filler, and repeats. First-seen order, capped at 16 keywords. Filler and
+   language come from `VocabStats` (`Vault::vocab_stats`: for each term, how many skills
+   contain it, from the FTS5 vocabulary of the index), not from word lists: a word in at
+   least `STOP_FRACTION` (0.6) of the skills is dropped ("use" and "when" start every
+   description); a prompt where fewer than `LANGUAGE_FRACTION` (0.7) of its words of 3+
+   characters are vault terms is in another language and has no keywords (FTS would
+   prefix-match its words to unrelated English: "para" → "parallel"). The fractions were
+   chosen on the calibration set; they apply from `MIN_STATS_SKILLS` (10) skills up. In a
+   vault of 3 to 9 skills a word every skill contains is dropped; below 3 nothing is. The
+   statistics count the whole index (deprecated and other projects' skills included).
+2. **Minimum** — fewer than 2 keywords means no search and no output (no `suggest` event
+   either: `searched` is false, as for a prompt in another language).
+3. **Search** — the keywords go through the normal `search` (project-scoped, outcome
+   ranked), reading pages of 100 hits until one scores below the cutoff.
+4. **Cutoff** — a hit scoring below half the top hit's ranked score is dropped: it matched
+   a word or two where the top hit matched the gist, and such hits are what crowded
+   suggestions with same-domain skills. The score rides along on `SkillMetadata`
+   (`#[serde(skip)]`, never serialized).
+5. **Gate** — bm25 depends on the whole corpus, so a hit is re-checked against its own
    metadata: at least 2 distinct non-generic keywords must match its id, tags, or
    description, in at least 2 different *places*. A place is the whole id, one whole
    tag, or one distinct whitespace-separated description token, deduplicated, so
    "docker compose" matching only the tag `docker-compose` (or a hyphenated id, or
    `ipfs-http-client` in a tag and the description) counts once. Prompt words match as
-   FTS does (a prefix, or the whole word under 3 characters); translations must be the
-   whole word, give or take a plural or -ing/-ed ending, and a Spanish word with two
-   translations is still one keyword, as are two forms of one word (equal up to that
-   ending, or one a 5+ character prefix of the other: "deploy deployment"). Generic developer words (`GENERIC`: add, app,
-   build, change, code, create, error, file, fix, issue, problem, run, script, set,
-   test, update, work, write and their inflections) still go to search but never count:
-   they say nothing about which procedure applies. A body-only match fails. A skill
-   whose current version has net failures (`failed - helped`) of 2 or
-   more, or net not-applicable reports (`not_applicable - helped`) of 2 or more (its
-   description triggers on tasks it doesn't fit), is never suggested. Both use the
-   current version's counts only, so a republished version gets a fresh chance; an
-   explicit `search_skills` still finds the skill. At most 3 hits are kept, in search order.
+   FTS does (a prefix, or the whole word under 3 characters); two forms of one word
+   (equal up to a plural or -ing/-ed ending, or one a 5+ character prefix of the other:
+   "deploy deployment") are one keyword. A word in at least `GENERIC_FRACTION` (0.25) of
+   the skills ("fix", "test") still goes to search but never counts: it says nothing about
+   which procedure applies. A body-only match fails.
+6. **Unfit skills** — a skill whose current version has net failures (`failed - helped`)
+   of 2 or more, or net not-applicable reports (`not_applicable - helped`) of 2 or more
+   (its description triggers on tasks it doesn't fit), is never suggested, whichever
+   engine ranked it. Both use the current version's counts only, so a republished version
+   gets a fresh chance; an explicit `search_skills` still finds the skill. There is no
+   cap on how many skills are suggested: the model picks.
 7. **Output** — `Skillvolution: vault skills matching this request:` followed by one
-   `- id vN: description [helped H, failed F]` line per skill and an instruction to call
-   `get_skill` for the best match, say in one line which skill is applied (or that none
-   fits), and call `report_skill_outcome` afterwards. Printed as
-   `hookSpecificOutput.additionalContext` with the client's event name (`UserPromptSubmit`
-   for Claude Code, Codex, and Devin; `BeforeAgent` for Gemini CLI). When nothing is
-   relevant nothing is printed, so the client adds nothing.
+   `- id vN: description [helped H, failed F]` line per skill (`- id vN (score S): …` from
+   System 1) and an instruction to call `get_skill` for the best match, say in one line
+   which skill is applied (or that none fits), and call `report_skill_outcome` afterwards.
+   Printed as `hookSpecificOutput.additionalContext` with the client's event name
+   (`UserPromptSubmit` for Claude Code, Codex, and Devin; `BeforeAgent` for Gemini CLI).
+   When nothing is relevant nothing is printed, so the client adds nothing. The `suggest`
+   event records `engine` (`system1` or `lexical`), ids, versions and scores, never the
+   prompt.
+
+There is no Spanish to English translation: without System 1, a prompt in a language
+other than the vault's gets no lexical suggestion (the model searches in English).
 
 Cursor is not wired: its `beforeSubmitPrompt` can only allow or block the prompt, with
 no field that adds context, so `hook prompt --client cursor` fails (stderr, exit 0,

@@ -276,23 +276,31 @@ skillvolution hook prompt [--client CLIENT] [--project KEY]
 
 Prompt-time retrieval. Reads the client's prompt-submit payload on stdin and uses its
 `prompt` string (a payload without one prints nothing; invalid JSON is
-reported on stderr). It extracts up to 16 keywords (English and Spanish stopwords, tokens under 3
-characters (bar 2-letter tech terms such as `ci`, `go`, `js`, `db`, matched as whole words) or over 30 bytes, and repeats dropped; accents folded), and does nothing
-when fewer than 2 remain. Spanish developer words are translated to English through a
-built-in dictionary (`contenedor` -> container, `reinician` -> restart). Otherwise it
-searches the vault (project-scoped like `serve`), takes the top 5 hits, drops those
-scoring under half the top hit's score, keeps those where at least 2 distinct
+reported on stderr). With System 1 enabled it first asks the daemon, only if one is
+already running (the hook never starts it): every skill scoring 0.350 or more is
+suggested with its score, no count cap. If System 1 is disabled, not running or not
+ready, fails, or does not answer within `hook_score_wait_ms` (and `hello_wait_ms` to
+connect; see [configuration.md](configuration.md#system-1)), it uses the vault's keywords:
+up to 16, with no word lists (filler and generic words come from the vault's own
+frequency statistics; accents folded, tokens under 3 characters (bar 2-letter tech terms
+such as `ci`, `go`, `js`, `db`, matched as whole words) or over 30 bytes, and repeats
+dropped). Nothing is searched when fewer than 2 remain, or when the prompt is not in the
+vault's language: there is no Spanish dictionary, so without System 1 such prompts get no
+suggestion. Otherwise it searches the vault (project-scoped like `serve`), reads hits
+down to those scoring half the top hit's score, keeps those where at least 2 distinct
 non-generic keywords match the id, tags, or description in 2 different places (a whole
 id, a whole tag such as `docker-compose`, and each description token count as one
-place each; generic words like fix, test, build, error, file, script never count),
-drops any whose current version has 2 or more net failures (failed minus helped) or 2
-or more net `not_applicable` reports, and keeps at most 3. Prints, when at least one
-remains,
+place each), and with either engine drops any whose current version has 2 or more net
+failures (failed minus helped) or 2 or more net `not_applicable` reports. Prints, when
+at least one remains,
 `{"hookSpecificOutput":{"hookEventName":EVENT,"additionalContext":…}}` where the context
 is `Skillvolution: vault skills matching this request:`, one
-`- ID vN: DESCRIPTION [helped H, failed F]` line per skill, and an instruction to call
+`- ID vN: DESCRIPTION [helped H, failed F]` line per skill (with `(score S)` after the
+version when System 1 ranked it), and an instruction to call
 `get_skill` for the best match, tell the user which skill (id and version) is applied,
 and call `report_skill_outcome` afterwards. Prints nothing when no skill is relevant.
+A searched prompt records a `suggest` event with `engine` (`system1` or `lexical`); a
+prompt that was not searched records none.
 
 `--client` (default `claude-code`) picks `EVENT`: `UserPromptSubmit` for `claude-code`,
 `codex`, `devin` and `opencode`; `BeforeAgent` for `gemini`. `cursor` is rejected (`this client's
@@ -796,18 +804,21 @@ skillvolution system1 remove
 skillvolution system1 enable
 skillvolution system1 disable
 skillvolution system1 status
+skillvolution-system1 backfill --vault PATH
 ```
 
 Manages System 1, the optional local semantic ranking for `search_skills` and
 `search_agents` (see [guide.md](guide.md#system-1)). Files live under
-`~/.skillvolution/system1/`; the vault is never touched.
+`~/.skillvolution/system1/`; the vault's `vectors` table is the only part of it System 1 writes.
 
 - `install` downloads `skillvolution-system1-<target>.tar.xz` (`.zip` on Windows) and its
   `.sha256` from this version's GitHub release, checks the hash, unpacks it with `tar`
   (on Linux, GNU tar needs `xz` installed), puts the binary in
   `~/.skillvolution/system1/bin/`, then stops a running daemon (the next search starts the
   new one), has the daemon binary download and verify the model, and sets
-  `enabled = true`. `--from FILE` copies a local `skillvolution-system1` binary instead of
+  `enabled = true`, then runs `skillvolution-system1 backfill --vault PATH` for the vault so
+  every skill and agent has its vectors (a failure there is a warning; the daemon fills
+  the rest in the background). `--from FILE` copies a local `skillvolution-system1` binary instead of
   downloading it (the model is still fetched). `--keep-enabled-state` leaves `enabled` as
   it was.
 - `remove` sets `enabled = false`, stops the daemon, and deletes `~/.skillvolution/system1/`
@@ -816,7 +827,13 @@ Manages System 1, the optional local semantic ranking for `search_skills` and
   when System 1 is not installed.
 - `status` prints `installed`, `enabled`, whether the daemon is running (or running but
   unusable, for instance a daemon of another version), whether its model is verified, and
-  the version. It never starts the daemon.
+  the version. It never starts the daemon. An invalid `[system1]` wait key in
+  `config.toml` is reported with the key and the file (the wait keys are in
+  [configuration.md](configuration.md#system-1)).
+- `skillvolution-system1 backfill --vault PATH` is the daemon binary's own command (not a
+  `skillvolution` subcommand): it computes the vault's missing vectors, deletes the ones
+  for another model, text version or superseded revision, and exits. The daemon is the
+  only writer of the vault's `vectors` table. It stores nothing from queries or prompts.
 
 ## MCP tools
 

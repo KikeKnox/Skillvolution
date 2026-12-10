@@ -338,27 +338,46 @@ skillvolution import ~/vault-sync/skills.json
 ## Retrieval and ranking
 
 **Per-prompt suggestions** (`hook prompt`) aim for precision: they print nothing rather
-than a weak match.
+than a weak match. With [System 1](#system-1) enabled and its daemon already running, the
+hook asks it first; otherwise, or when it cannot answer in time, the keyword path below
+runs.
 
-1. Keywords: split on non-alphanumerics, accents folded, English and Spanish stopwords
-   and repeats dropped. At most 16 keywords are kept. Tokens under 3 characters are
-   dropped, except 2-letter tech terms such as `ci`, `go`, `js`, and `db`, which match
-   whole words only.
-2. Fewer than 2 keywords: nothing is searched.
-3. Spanish developer words are translated to English through a built-in dictionary of
-   about 470 words, inflections included (`contenedores` → container, `reinician` →
-   restart). Spanish prompts therefore find English skills.
-4. Search the vault, project-scoped and ranked as below, and take the top 5 hits. Drop
-   any hit scoring under half the top hit's score.
+1. **System 1 first.** The hook connects to the running daemon (it never starts it) and
+   asks it to score every skill visible to the project against the prompt. Every skill at
+   0.350 or more is suggested with its score, best first, with no cap on how many: the
+   model picks. Skills with net failures or net `not_applicable` reports (see step 5) are
+   still left out. A daemon that is not running, whose model is not loaded, that is
+   missing a vector, or that misses its time limit sends the prompt to the keyword path
+   at once; the hook never waits twice. At most the first 16,384 characters of a prompt
+   are sent.
+2. **Keywords.** Split on non-alphanumerics, accents folded, repeats dropped; at most 16
+   are kept. Tokens under 3 characters are dropped, except 2-letter tech terms the vault
+   contains (`ci`, `go`, `js`, `db`), which match whole words only. There are no word
+   lists: the hook reads frequency statistics from your vault's own search vocabulary. A
+   word present in 60% or more of your skills is filler (every description starts "Use
+   when") and is dropped. A word in 25% or more still goes to the search but never counts
+   toward the gate. A prompt where fewer than 70% of the words are found anywhere in the
+   vault is taken to be in another language and gets no suggestion. These fractions apply
+   from 10 skills up. In a vault of 3 to 9 skills only the words every skill contains are
+   dropped; below 3 nothing is.
+3. Fewer than 2 keywords: nothing is searched.
+4. Search the vault, project-scoped and ranked as below, reading hits until one scores
+   under half the top hit's score; the hits above that line are the candidates.
 5. Gate: at least 2 distinct keywords must match the skill's id, tags, or description, in
    2 different places. A whole id or a compound tag like `docker-compose` is one place.
-   Generic words (fix, test, build, error, file, script, and similar) never count, and a
-   match in the body alone isn't enough.
-6. Skip skills whose current version has 2 or more net failures (failed minus helped) or
-   2 or more net `not_applicable` reports (not applicable minus helped).
-   `search_skills` still finds them.
-7. Suggest at most 3 skills, each as `id vN: description [helped H, failed F]`, with an
-   instruction to `get_skill` the best match, name it, and report the outcome.
+   Generic words (above) never count, and a match in the body alone isn't enough. Skip
+   skills whose current version has 2 or more net failures (failed minus helped) or 2 or
+   more net `not_applicable` reports (not applicable minus helped); `search_skills` still
+   finds them.
+6. Suggest every skill that passes, each as `id vN: description [helped H, failed F]`
+   (with `(score S)` after the version when System 1 ranked it), and an instruction to
+   `get_skill` the best match, name it, and report the outcome.
+
+Without System 1 there is no translation: a prompt in a language other than your skills'
+(English, usually) gets no keyword suggestion, and agents search in English
+anyway. Install System 1 for prompts in other languages. Each suggested prompt records a
+`suggest` event with `engine` (`system1` or `lexical`) and the ids and scores, never the
+prompt; a prompt that was not searched (too few keywords, other language) records none.
 
 **Search ranking** (`search_skills`, `skillvolution search`):
 
@@ -407,15 +426,36 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
 - **Model.** granite-embedding-97m-multilingual-r2, pinned by revision and SHA-256 and
   verified on download and before use. Runs on the CPU.
 - **Vectors.** The daemon keeps each skill's and agent's vectors in your vault (table
-  `vectors`, about 6 KB per item), next to the item they come from. It computes the
-  missing ones in the background: after install (`system1 install` runs
-  `skillvolution-system1 backfill --vault PATH` for your vault), and whenever a search
-  finds one missing, as right after a publish. A search that cannot wait for them ranks by
-  keywords.
-  Vectors are not exported: an imported or shared vault gets its own.
+  `vectors`, about 6 KB per item), next to the item they come from. Only the daemon
+  computes and writes them. It fills the missing ones in the background: after install
+  (`system1 install` runs `skillvolution-system1 backfill --vault PATH` for your vault; run
+  it yourself to refill), and whenever a search finds one missing, as right after a
+  publish. A search that cannot wait for them ranks by keywords. There is no separate
+  vector cache file: the daemon deletes the old `~/.skillvolution/system1/cache/` when it
+  starts. Vectors are not exported: an imported or shared vault gets its own.
+- **In the per-prompt hook.** When enabled, the hook asks a daemon that is already running
+  (it never starts one) and suggests every skill scoring 0.350 or more, each with its
+  score; any failure sends the prompt to the keyword path (see
+  [Retrieval and ranking](#retrieval-and-ranking)).
+- **Waits.** Three optional keys in `~/.skillvolution/config.toml` set how long each caller
+  waits for the daemon, in milliseconds (integers from 1 to 60000):
+
+  ```toml
+  [system1]
+  hello_wait_ms = 200        # connecting and asking whether the model is loaded
+  hook_score_wait_ms = 3250  # the hook's one scoring request
+  search_wait_ms = 2000      # search_skills / search_agents
+  ```
+
+  The defaults are shown. `hook_score_wait_ms` is the slowest scoring measured (a prompt
+  at the 16,384-character limit, 99th percentile on a Ryzen 7 7435HS) times 1.5; typical
+  prompts answer in tens of milliseconds. If the hook feels slow on very long prompts on
+  your machine, lower `hook_score_wait_ms`: those prompts then use the keyword path. An
+  invalid value only turns System 1 off; `system1 status` and `doctor` name the key and
+  the file.
 - **Privacy.** Everything stays on your machine: the only network use is downloading the
-  binary and the model at install time. The text of your queries is never stored or
-  logged.
+  binary and the model at install time. The text of your queries and prompts is never
+  stored or logged, in the vault or anywhere else.
 - **Upgrades.** `skillvolution update` also updates an installed System 1 (and keeps it
   disabled if you had disabled it).
 - **Offline install.** `system1 install --from FILE` takes a local daemon binary, but the
@@ -643,7 +683,8 @@ got a report.
 
 By design, suggestions are rare. A prompt needs at least two keywords after filler words
 are dropped, and a skill needs at least two distinct, non-generic keywords matching its
-id, tags, or description. Cursor gets no suggestions at all. Check with
+id, tags, or description, and a prompt in another language than your skills' gets none
+without System 1. Cursor gets no suggestions at all. Check with
 `skillvolution search "<your keywords>"`, and see
 ["Skill suggestions never appear"](troubleshooting.md#skill-suggestions-never-appear).
 

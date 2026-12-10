@@ -390,8 +390,9 @@ fn suggest(
 /// The skills System 1 scores at or above `THRESHOLD` for `prompt`, best first, with their
 /// shown score, except those `reported_unfit`; `None` when no daemon is running, its model
 /// is not loaded, or it does not score within `waits`. A prompt runs one score and waits for
-/// nothing more: the hook never starts the daemon and never asks twice, so a missed answer
-/// costs the user at most `waits.hello + waits.hook_score`.
+/// nothing more: the hook never starts the daemon and never asks twice, so it waits on the
+/// daemon at most `waits.hello + waits.hook_score` (the vault listing and the lexical
+/// fallback come on top).
 fn system1_skills(
     vault: &Vault,
     project: Option<&str>,

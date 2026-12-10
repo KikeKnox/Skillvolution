@@ -12,14 +12,22 @@ release tooling uses the heading as the GitHub release title.
 - System 1, an optional local semantic ranking for `search_skills` and `search_agents`: `skillvolution system1 install | remove | enable | disable | status`. Searches take a work description of up to 2,000 characters and return items with a calibrated `score` and `engine` (`system1` or `lexical`). It needs the new `skillvolution-system1` release artifact and a model download of a few hundred MB, and uses about 0.5 GB of RAM while the daemon runs. Documented in the guide.
 - Releases now ship `skillvolution-system1-<target>` archives (with `.sha256`) for every target, versioned in lockstep with `skillvolution`; `scripts/release.sh` bumps both.
 - `skillvolution update` also updates System 1 when it is installed, and keeps it disabled if it was.
+- The per-prompt hook asks System 1 first when it is enabled and its daemon is already running (the hook never starts it): it suggests every skill scoring 0.350 or more, each with its score, with no cap on how many. If System 1 is not running, not ready, fails or misses its time limit, the hook uses the keyword path at once. The `suggest` event records `engine` (`system1` or `lexical`).
+- System 1 keeps each item's vectors in the vault (`vectors` table, written only by the daemon). `skillvolution system1 install` fills them, `skillvolution-system1 backfill --vault PATH` refills them, and the daemon completes missing ones in the background. Nothing from queries or prompts is stored.
+- `[system1]` keys `hello_wait_ms` (200), `hook_score_wait_ms` (3250) and `search_wait_ms` (2000) in `~/.skillvolution/config.toml`: how long the MCP server and the hook wait for the daemon, in milliseconds (1 to 60000). An invalid value only turns System 1 off; `system1 status` and `doctor` name the key and file. If the hook feels slow on very long prompts, lower `hook_score_wait_ms`: those prompts use the keyword path.
 
 ### Changed
 
+- The prompt hook's keyword path no longer uses word lists: stop and generic words and the prompt's language come from frequency statistics of the vault's own vocabulary, and in a vault of 3 to 9 skills the words every skill contains are dropped. It suggests every skill that clears the gate instead of at most 3. Without System 1, a prompt in another language than the vault's (Spanish with English skills) now gets no keyword suggestion and records no `suggest` event; the model searches in English.
+- The System 1 protocol changed (it sends item ids and versions, not texts): the daemon and the `skillvolution` binary must be the same release. `skillvolution update` and `system1 install` keep them in step.
+- The vault schema is one version newer (the `vectors` table); an older binary refuses a vault migrated by this one.
 - The vault now defaults to `~/.skillvolution/skills.db`. An existing vault stays where it is: its path is recorded once as `vault` in `~/.skillvolution/config.toml`.
 - `relocate` and global `setup` keep `vault` in `~/.skillvolution/config.toml` in step with the vault the CLI uses, so commands without `--db` follow it.
 
 ### Removed
 
+- The hook's hand-kept lists: the English and Spanish stop words, the generic words and the Spanish to English dictionary (`synonyms.rs`).
+- System 1's vector cache file under `~/.skillvolution/system1/cache/` (and the text hashes and text transfer it needed); the daemon deletes the old directory when it starts.
 - The built-in `sv-high`, `sv-mid` and `sv-low` agents compiled into the binary. A tier is now only
   the field of a vault agent that picks its model; generic delegation uses the client's own
   agents. `search_agents` lists vault agents only, `skillvolution get sv-mid` fails like any
