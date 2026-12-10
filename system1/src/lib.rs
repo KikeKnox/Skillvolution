@@ -22,6 +22,8 @@ pub mod model;
 pub mod paths;
 #[cfg(feature = "protocol")]
 pub mod protocol;
+#[cfg(feature = "engine")]
+pub mod store;
 
 /// The version of this crate, kept equal to the main binary's (a root test checks it): the
 /// daemon announces it and the client compares it to its own.

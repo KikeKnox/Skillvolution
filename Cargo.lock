@@ -2631,6 +2631,7 @@ dependencies = [
  "hf-hub",
  "interprocess",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
