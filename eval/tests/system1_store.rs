@@ -1,7 +1,7 @@
 //! The daemon's vault store, against vaults built with the main crate's publish API.
 
 use anyhow::Result;
-use skillvolution::vault::{Proposal, Vault};
+use skillvolution::vault::{AgentMeta, Proposal, Vault};
 use skillvolution_system1::{
     protocol::{TEXT_VERSION, item_texts},
     store::{Store, backfill},
@@ -10,6 +10,33 @@ use std::path::{Path, PathBuf};
 
 const MODEL: &str = "org/model@rev";
 const BODY: &str = "## When to use\n-\n## Procedure\n-\n## Pitfalls\n-\n## Verification\n-\n";
+
+fn publish_agent(vault: &mut Vault, id: &str) {
+    let meta = AgentMeta {
+        role: "subagent".into(),
+        tier: "mid".into(),
+        effort: None,
+        tools: None,
+        skills: Vec::new(),
+    };
+    vault
+        .propose_agent(
+            &Proposal {
+                id,
+                description: "an agent",
+                tags: &[],
+                content: "## Output contract\nA report.\n",
+                evidence: "Observed / Tried / Result",
+                expected_version: 0,
+                scope: None,
+                verdict: "keep global",
+                verdict_reason: "test",
+                replaces_proven: false,
+            },
+            &meta,
+        )
+        .unwrap();
+}
 
 fn publish(vault: &mut Vault, id: &str, description: &str, tags: &[&str]) {
     let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
@@ -43,6 +70,12 @@ fn vault_file() -> (tempfile::TempDir, PathBuf) {
 /// Embeds each text as its length, so tests can tell the slots apart.
 fn fake_embed(texts: &[&str]) -> Result<Vec<Vec<f32>>> {
     Ok(texts.iter().map(|t| vec![t.len() as f32, 0.5]).collect())
+}
+
+fn vector_count(path: &Path) -> i64 {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM vectors", [], |r| r.get(0))
+        .unwrap()
 }
 
 fn keys(path: &Path) -> Vec<(String, i64, u8)> {
@@ -85,6 +118,21 @@ fn missing_lists_each_current_revision_slot_once() {
 }
 
 #[test]
+fn an_agent_gets_its_two_slots_too() {
+    let (_dir, path) = vault_file();
+    let mut vault = Vault::open(&path).unwrap();
+    publish_agent(&mut vault, "helper");
+    drop(vault);
+    let mut slots: Vec<_> = keys(&path)
+        .into_iter()
+        .filter(|key| key.0 == "helper")
+        .map(|key| key.2)
+        .collect();
+    slots.sort();
+    assert_eq!(slots, vec![0, 1]);
+}
+
+#[test]
 fn backfill_writes_rows_and_then_nothing_is_missing() {
     let (_dir, path) = vault_file();
     assert_eq!(backfill(&path, MODEL, fake_embed).unwrap(), 4);
@@ -111,16 +159,17 @@ fn backfill_embeds_in_batches_of_16() {
 }
 
 #[test]
-fn prune_drops_rows_of_another_model_or_text_version() {
+fn prune_drops_rows_of_another_model_text_version_or_superseded_revision() {
     let (_dir, path) = vault_file();
     backfill(&path, MODEL, fake_embed).unwrap();
-    // `backfill` itself prunes, so the row of another model is written directly.
+    // `backfill` itself prunes, so these rows are written directly.
     Store::write(
         &path,
         "other@rev",
         &[(("alpha".to_owned(), 2, 0), vec![1.0])],
     )
     .unwrap();
+    Store::write(&path, MODEL, &[(("alpha".to_owned(), 1, 0), vec![1.0])]).unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute(
         "UPDATE vectors SET text_version = ?1 WHERE id = 'beta' AND model = ?2",
@@ -129,15 +178,26 @@ fn prune_drops_rows_of_another_model_or_text_version() {
     .unwrap();
     drop(conn);
 
-    assert_eq!(Store::prune(&path, MODEL).unwrap(), 3);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let left: i64 = conn
-        .query_row("SELECT COUNT(*) FROM vectors", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 2);
-    drop(conn);
+    // other model (1), superseded alpha v1 (1), beta's stale text version (2)
+    assert_eq!(Store::prune(&path, MODEL).unwrap(), 4);
+    assert_eq!(vector_count(&path), 2);
     // beta's rows went with the stale text version, so beta is missing again.
     assert_eq!(keys(&path).len(), 2);
+}
+
+#[test]
+fn prune_with_nothing_stale_takes_no_write_lock() {
+    let (_dir, path) = vault_file();
+    backfill(&path, MODEL, fake_embed).unwrap();
+    let mut other = rusqlite::Connection::open(&path).unwrap();
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    // Would wait out the busy timeout (and fail) if it asked for the write lock.
+    let started = std::time::Instant::now();
+    assert_eq!(Store::prune(&path, MODEL).unwrap(), 0);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    drop(tx);
 }
 
 #[test]
@@ -151,6 +211,27 @@ fn a_vault_with_another_schema_version_is_refused() {
     assert!(Store::write(&path, MODEL, &[]).is_err());
     assert!(Store::prune(&path, MODEL).is_err());
     assert!(backfill(&path, MODEL, fake_embed).is_err());
+    assert_eq!(vector_count(&path), 0);
+}
+
+#[test]
+fn a_vault_that_changes_schema_before_the_write_is_not_written() {
+    let (_dir, path) = vault_file();
+    let rows = [(("alpha".to_owned(), 2, 0), vec![1.0f32])];
+    let blocker = |version: i64| {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+    };
+    // The stamp moves while the embedder runs, after `missing` read the vault and before the
+    // batch is written: nothing may be written.
+    let result = backfill(&path, MODEL, |texts| {
+        blocker(999);
+        fake_embed(texts)
+    });
+    assert!(result.is_err());
+    blocker(skillvolution_system1::protocol::VAULT_SCHEMA_VERSION);
+    assert_eq!(vector_count(&path), 0);
+    Store::write(&path, MODEL, &rows).unwrap();
 }
 
 #[test]
@@ -177,10 +258,40 @@ fn an_idle_daemon_holds_no_vault_connection() {
     let (dir, path) = vault_file();
     backfill(&path, MODEL, fake_embed).unwrap();
     Store::vectors(&path, MODEL, &[("alpha".into(), 2)]).unwrap();
-    // A held connection keeps the WAL open; closing the last one removes it.
+    // Closing the last connection checkpoints and removes the WAL; an open one would keep it.
     let wal = dir.path().join("vault.db-wal");
     assert!(!wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0);
     std::fs::rename(&path, dir.path().join("moved.db")).unwrap();
+    if wal.exists() {
+        std::fs::rename(&wal, dir.path().join("moved.db-wal")).unwrap();
+    }
+}
+
+#[test]
+fn a_vector_whose_length_does_not_match_dim_is_an_error() {
+    let (_dir, path) = vault_file();
+    Store::write(
+        &path,
+        MODEL,
+        &[
+            (("alpha".to_owned(), 2, 0), vec![1.0f32, 2.0]),
+            (("alpha".to_owned(), 2, 1), vec![1.0f32]),
+        ],
+    )
+    .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("UPDATE vectors SET dim = 3 WHERE slot = 0", [])
+        .unwrap();
+    drop(conn);
+    assert!(Store::vectors(&path, MODEL, &[("alpha".into(), 2)]).is_err());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE vectors SET vector = x'010203', dim = 1 WHERE slot = 0",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(Store::vectors(&path, MODEL, &[("alpha".into(), 2)]).is_err());
 }
 
 #[test]

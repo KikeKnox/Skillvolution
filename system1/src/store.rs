@@ -4,7 +4,7 @@
 
 use crate::protocol::{TEXT_VERSION, VAULT_SCHEMA_VERSION, item_texts};
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{collections::HashSet, path::Path, time::Duration};
 
 /// `PRAGMA application_id` of a Skillvolution vault ("SKV1").
@@ -27,27 +27,31 @@ impl Store {
     pub fn vectors(vault: &Path, model: &str, items: &[(String, i64)]) -> Result<Lookup> {
         let conn = open(vault)?;
         let mut query = conn.prepare(
-            "SELECT vector FROM vectors
+            "SELECT dim, vector FROM vectors
              WHERE id = ?1 AND version = ?2 AND model = ?3 AND text_version = ?4
              ORDER BY slot",
         )?;
+        let slots = slot_count();
         let mut lookup = Lookup {
             found: Vec::new(),
             missing: false,
         };
         for (id, version) in items {
-            let blobs = query
+            let rows = query
                 .query_map(params![id, version, model, TEXT_VERSION], |row| {
-                    row.get::<_, Vec<u8>>(0)
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            if blobs.len() == slot_count() {
-                lookup
-                    .found
-                    .push((id.clone(), blobs.iter().map(|b| decode(b)).collect()));
-            } else {
+            if rows.len() != slots {
                 lookup.missing = true;
+                continue;
             }
+            let vectors = rows
+                .iter()
+                .map(|(dim, blob)| decode(blob, *dim))
+                .collect::<Result<_>>()
+                .with_context(|| format!("vector of {id} v{version}"))?;
+            lookup.found.push((id.clone(), vectors));
         }
         Ok(lookup)
     }
@@ -95,7 +99,7 @@ impl Store {
 
     pub fn write(vault: &Path, model: &str, rows: &[(Key, Vec<f32>)]) -> Result<()> {
         let mut conn = open(vault)?;
-        let tx = conn.transaction()?;
+        let tx = begin_write(&mut conn)?;
         {
             let mut insert = tx.prepare(
                 "INSERT OR REPLACE INTO vectors (id, version, slot, model, text_version, dim, vector)
@@ -116,13 +120,26 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Deletes the rows whose model or text version is not the current one.
+    /// Deletes the rows whose model or text version is not the current one, and those of
+    /// revisions that are no longer current.
     pub fn prune(vault: &Path, model: &str) -> Result<usize> {
-        let conn = open(vault)?;
-        Ok(conn.execute(
-            "DELETE FROM vectors WHERE model != ?1 OR text_version != ?2",
+        let mut conn = open(vault)?;
+        // A DELETE takes the write lock even when nothing matches, so look first.
+        let stale: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM vectors WHERE {STALE})"),
             params![model, TEXT_VERSION],
-        )?)
+            |row| row.get(0),
+        )?;
+        if !stale {
+            return Ok(0);
+        }
+        let tx = begin_write(&mut conn)?;
+        let deleted = tx.execute(
+            &format!("DELETE FROM vectors WHERE {STALE}"),
+            params![model, TEXT_VERSION],
+        )?;
+        tx.commit()?;
+        Ok(deleted)
     }
 }
 
@@ -154,26 +171,44 @@ pub fn backfill(
     Ok(missing.len())
 }
 
+/// Rows no one needs: another model, another text version, or a superseded revision.
+const STALE: &str = "model != ?1 OR text_version != ?2
+    OR (id, version) NOT IN (SELECT id, version FROM current_skills)";
+
 /// Opens an existing vault (never creates one) and refuses anything that is not a vault of
 /// the schema this daemon was built for.
 fn open(vault: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(vault, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .with_context(|| vault.display().to_string())?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    check_vault(&conn)?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+    // As the main binary does: under WAL, fsync at checkpoints, not on every commit.
+    if mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+    }
+    Ok(conn)
+}
+
+/// Starts a write transaction and checks the vault again inside it, so nothing is written
+/// to a vault that changed schema since `open`.
+fn begin_write(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    check_vault(&tx)?;
+    Ok(tx)
+}
+
+fn check_vault(conn: &Connection) -> Result<()> {
     let application_id: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let user_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if application_id != APPLICATION_ID {
-        bail!(
-            "{} is not a skillvolution vault (application_id {application_id:#x})",
-            vault.display()
-        );
+        bail!("not a skillvolution vault (application_id {application_id:#x})");
     }
     if user_version != VAULT_SCHEMA_VERSION {
         bail!("vault schema {user_version}, this daemon expects {VAULT_SCHEMA_VERSION}");
     }
-    conn.pragma_update(None, "foreign_keys", true)?;
-    conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
-    Ok(conn)
+    Ok(())
 }
 
 fn slot_count() -> usize {
@@ -184,7 +219,12 @@ fn encode(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-fn decode(bytes: &[u8]) -> Vec<f32> {
+fn decode(bytes: &[u8], dim: i64) -> Result<Vec<f32>> {
+    ensure!(
+        bytes.len() as i64 == dim * 4,
+        "a vector of {} bytes does not match dim {dim}",
+        bytes.len()
+    );
     let (chunks, _) = bytes.as_chunks::<4>();
-    chunks.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    Ok(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
