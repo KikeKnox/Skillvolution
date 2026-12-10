@@ -45,6 +45,11 @@ const LANGUAGE_FRACTION: f64 = 0.7;
 /// Below this many skills the vocabulary says nothing about which words are filler or
 /// which language the vault speaks, so the three filters above stay off.
 const MIN_STATS_SKILLS: usize = 10;
+/// In a smaller vault of at least this many skills, a word every skill contains is
+/// still filler and is dropped ("use", "when": every description opens "Use when", so
+/// together they would clear the gate for every skill). With fewer skills, sharing a
+/// word says nothing.
+const MIN_SHARED_SKILLS: usize = 3;
 
 /// Lowercases `token` and strips the Latin diacritics FTS5's `remove_diacritics 2`
 /// folds too, so "Cómo"/"como" and "configuración"/"configuracion" compare equal.
@@ -68,7 +73,8 @@ fn fold(token: &str) -> String {
 /// The search keywords in `text`: split on non-alphanumerics, folded (see `fold`),
 /// dropping tokens shorter than 3 characters (except a 2-letter one that is a whole vault
 /// term, such as "ci" or "go") or longer than `MAX_TERM_BYTES` (hashes, paths), vault
-/// filler (`STOP_FRACTION`), and repeats, in first-seen order, capped at `PROMPT_TERMS`.
+/// filler (`STOP_FRACTION`; in a small vault, `MIN_SHARED_SKILLS`), and repeats, in
+/// first-seen order, capped at `PROMPT_TERMS`.
 /// None at all for a prompt not in the vault's language (`LANGUAGE_FRACTION`). FTS
 /// matches any prefix of any term of 3+ characters, so every word let through here can
 /// pull in skills; this keeps a prompt's filler from flooding the results.
@@ -85,7 +91,13 @@ pub fn keywords(text: &str, stats: &VocabStats) -> Vec<String> {
         .filter(|word| seen.insert(word.clone()))
         .collect();
     if stats.skills < MIN_STATS_SKILLS {
-        return words.into_iter().take(PROMPT_TERMS).collect();
+        return words
+            .into_iter()
+            .filter(|word| {
+                stats.skills < MIN_SHARED_SKILLS || stats.skills_with(word) < stats.skills
+            })
+            .take(PROMPT_TERMS)
+            .collect();
     }
     let long: Vec<&String> = words
         .iter()

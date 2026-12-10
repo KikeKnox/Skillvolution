@@ -606,11 +606,42 @@ fn a_prompt_outside_the_vault_language_gets_no_lexical_suggestion() {
 }
 
 #[test]
+fn a_small_vault_drops_terms_every_skill_shares() {
+    let dir = tempfile::tempdir().unwrap();
+    let small = retrieval_vault(dir.path());
+    // Three skills are too few for fractions, but "use", "when" and "the" are in every
+    // one of them (every description opens "Use when"): filler, dropped...
+    assert_eq!(
+        hook::keywords("use when the kafka cache", &stats_of(&small)),
+        ["kafka", "cache"]
+    );
+    // ...so a prompt that only shares them with the vault suggests nothing...
+    assert!(
+        hook::relevant_skills(&small, None, "use it when the build is slow")
+            .unwrap()
+            .is_empty()
+    );
+    // ...while one naming a skill's topic still finds it.
+    let skills = hook::relevant_skills(&small, None, "use cargo when tests are flaky").unwrap();
+    assert_eq!(ids(&skills), ["cargo-flaky-tests"]);
+    // The language check stays off: a vocabulary this small lacks ordinary words.
+    assert_eq!(
+        hook::keywords("are they flaky cargo tests", &stats_of(&small)),
+        ["are", "they", "flaky", "cargo", "tests"]
+    );
+}
+
+#[test]
 fn a_tiny_vault_skips_the_frequency_filters() {
     let dir = tempfile::tempdir().unwrap();
-    let tiny = retrieval_vault(dir.path());
-    // Three skills say nothing about which words are filler: "use", "when" and "the"
-    // stay keywords...
+    let mut tiny = Vault::open(&dir.path().join("skills.db")).unwrap();
+    for id in ["cargo-flaky-tests", "docker-compose-networking"] {
+        Draft::new(id)
+            .description(&format!("Use when {id} breaks"))
+            .publish(&mut tiny);
+    }
+    // Two skills say nothing about which words are filler: even "use" and "when", in
+    // both, stay keywords...
     let prompt = "use when the kafka cache";
     assert_eq!(
         hook::keywords(prompt, &stats_of(&tiny)),
@@ -885,13 +916,15 @@ fn a_skill_reported_not_applicable_is_not_suggested_but_still_searchable() {
 fn every_skill_clearing_the_gate_is_suggested() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
-    // More than the five search hits the hook once judged.
+    // More than the five search hits the hook once judged, plus one unrelated skill so
+    // "rust" and "lifetime" are not words every skill shares.
     for i in 0..7 {
         Draft::new(&format!("rust-lifetimes-{i}"))
             .description("Use when the borrow checker rejects a lifetime")
             .tags(&["rust"])
             .publish(&mut vault);
     }
+    Draft::new("docker-compose-networking").publish(&mut vault);
     // No count cap, hidden or not: the model picks among them.
     let skills = hook::relevant_skills(&vault, None, "rust lifetime errors").unwrap();
     assert_eq!(skills.len(), 7, "{:?}", ids(&skills));
