@@ -94,7 +94,10 @@ pub(super) fn agent_checks(db: &Path) -> Vec<Check> {
                     let advice = if matches!(state, FileState::Edited(_)) {
                         agents::RETIRED_EDITED.to_owned()
                     } else {
-                        format!("run `{}` to remove it", sync_command(at))
+                        format!(
+                            "run `{}` to remove it, or start a new session",
+                            sync_command(at)
+                        )
                     };
                     checks.push(Check::warn(
                         &name,

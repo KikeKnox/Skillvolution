@@ -197,6 +197,9 @@ const idle = async (sessionID) => {
 };
 await hooks["tool.execute.after"]({ tool: "task", sessionID: "u", args: { subagent_type: "unmanaged" } });
 const unmanaged = await idle("u");
+// A leftover managed copy of a retired built-in agent owes no report.
+await hooks["tool.execute.after"]({ tool: "task", sessionID: "sv", args: { subagent_type: "sv-mid" } });
+const retired = await idle("sv");
 await hooks["tool.execute.after"]({ tool: "task", sessionID: "m", args: { subagent_type: "reviewer" } });
 const managed = await idle("m");
 await hooks["tool.execute.after"]({ tool: "task", sessionID: "g", args: { subagent_type: "global-reviewer" } });
@@ -255,7 +258,7 @@ await new Promise((resolve) => setTimeout(resolve, 100));
 const rootedOut = { system: [] };
 await rooted["experimental.chat.system.transform"]({ sessionID: "n1" }, rootedOut);
 const nonGit = rootedOut.system;
-console.log(JSON.stringify({ workAfterReview, workBeforeReview, workBeforeAgentPublish, childError, misplaced, wrongId, threw, nonGit, top, child, after, unmanaged, managed, global, childReported, parentReported, childEdit, childLoad }));
+console.log(JSON.stringify({ workAfterReview, workBeforeReview, workBeforeAgentPublish, childError, misplaced, wrongId, threw, nonGit, top, child, after, unmanaged, retired, managed, global, childReported, parentReported, childEdit, childLoad }));
 "#;
 
 /// Installs the plugin with a fake `skillvolution` binary (prints `CATALOG` for
@@ -314,6 +317,11 @@ fn run_plugin_driver(driver: &str) -> Option<(tempfile::TempDir, serde_json::Val
     fs::write(
         agents.join("reviewer.md"),
         "---\ndescription: x\n---\n<!-- skillvolution-managed:agent:reviewer:v1:abcdef12 -->\nbody\n",
+    )
+    .unwrap();
+    fs::write(
+        agents.join("sv-mid.md"),
+        "---\ndescription: x\n---\n<!-- skillvolution-managed:agent:sv-mid:v1:abcdef12 -->\nbody\n",
     )
     .unwrap();
     fs::write(
@@ -498,6 +506,7 @@ fn plugin_injects_prompt_suggestions_and_treats_get_skill_as_work() {
             .any(|text| text.as_str().unwrap().starts_with("Skillvolution review:"))
     };
     assert!(!has_reminder("unmanaged"), "{result}");
+    assert!(!has_reminder("retired"), "{result}");
     assert!(
         has_reminder("managed") && has_reminder("global"),
         "{result}"
@@ -563,6 +572,7 @@ fn plugin_injects_prompt_suggestions_and_treats_get_skill_as_work() {
         recorded_events(&temp),
         expected_events(&[
             ("delegation", "unmanaged", "u", None),
+            ("delegation", "sv-mid", "sv", None),
             ("delegation", "reviewer", "m", None),
             ("delegation", "global-reviewer", "g", None),
             ("delegation", "reviewer", "m2", None),

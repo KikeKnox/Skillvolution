@@ -338,8 +338,16 @@ fn delegating_to_client_own_unknown_or_failed_agents_is_not_work() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
     Draft::new("reviewer").publish_agent(&mut vault);
+    // A leftover managed copy of a retired built-in is not a vault agent either.
+    let agents = managed_dirs(dir.path());
+    fs::write(
+        agents[0].join("sv-mid.md"),
+        "---\nname: sv-mid\n---\n<!-- skillvolution-managed:agent:sv-mid:v1:00000000 -->\nbody\n",
+    )
+    .unwrap();
     for lines in [
         vec![delegation("Agent", "Explore")],
+        vec![delegation("Agent", "sv-mid")],
         vec![delegation("Agent", "no-such-agent")],
         vec![
             delegation("Agent", "reviewer"),

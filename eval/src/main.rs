@@ -14,7 +14,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(about = "System 1 evaluation tool")]
 enum Cli {
-    /// Copies the vault's global items (plus the built-in agents) to a JSON file.
+    /// Copies the vault's global items to a JSON file.
     Snapshot {
         #[arg(long)]
         db: PathBuf,

@@ -289,10 +289,27 @@ fn session_start_deletes_unedited_copies_of_the_retired_built_ins_only() {
     fs::write(&edited, format!("{}my notes\n", retired_copy("sv-high"))).unwrap();
     let foreign = sandbox.user_claude("sv-high");
     fs::write(&foreign, "mine\n").unwrap();
+    // `agents add` wrote the managed block of `.git/info/exclude`; older versions had
+    // put the sv-mid line in it too.
+    let exclude = sandbox.repo.join(".git/info/exclude");
+    let block = read(&exclude);
+    assert!(block.contains("/.claude/agents/reviewer.md\n"), "{block}");
+    fs::write(
+        &exclude,
+        block.replace(
+            "/.claude/agents/reviewer.md\n",
+            "/.claude/agents/reviewer.md\n/.claude/agents/sv-mid.md\n",
+        ),
+    )
+    .unwrap();
 
     sandbox.session_start("claude-code");
 
     assert!(!project.exists() && !user.exists());
+    assert!(
+        !read(&exclude).contains("sv-mid"),
+        "the deleted copy's exclude line goes too"
+    );
     assert!(edited.exists(), "an edited copy is left in place");
     assert_eq!(
         read(&foreign),

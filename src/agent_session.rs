@@ -22,7 +22,8 @@ fn log_changes(vault: &Vault, changes: &[AgentChange], scope: &str, project: Opt
 /// promoted earlier (first, so a stale copy about to go is not rewritten; copies of an
 /// agent promoted now are left until the next session there), rewrite outdated managed
 /// files, then the daily promotion run. Never fails: each error goes to `report` and the
-/// rest still runs. Returns the files rewritten and the updates held for review.
+/// rest still runs. Returns the files rewritten, the retired built-in copies deleted and the
+/// updates held for review.
 pub fn upkeep(
     vault: &Vault,
     project: Option<&str>,

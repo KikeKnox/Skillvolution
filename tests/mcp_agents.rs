@@ -249,6 +249,7 @@ fn tools_list_has_the_agent_tools() {
 #[test]
 fn search_agents_reports_tier_install_state_and_staleness_without_bodies() {
     let sandbox = Sandbox::new("claude-code");
+    sandbox.publish_helper();
     let found = sandbox
         .one(
             Some("claude-code"),
@@ -272,7 +273,6 @@ fn search_agents_reports_tier_install_state_and_staleness_without_bodies() {
     );
 
     // The empty query lists every vault agent, and only those.
-    sandbox.publish_helper();
     let all = sandbox
         .one(Some("claude-code"), "search_agents", json!({}))
         .unwrap();

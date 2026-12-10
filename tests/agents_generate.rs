@@ -1938,6 +1938,10 @@ fn sync_removes_unedited_copies_of_the_retired_built_in_agents() {
         dry.contains("[retired] Claude Code sv-mid: built-in agent retired; would be removed"),
         "{dry}"
     );
+    assert!(
+        dry.contains("re-run with --apply to remove 1 retired file(s)"),
+        "{dry}"
+    );
     assert!(path.exists(), "a dry run keeps the file");
 
     let applied = sandbox.ok(&["agents", "sync", "--apply"]);

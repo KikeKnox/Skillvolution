@@ -140,7 +140,9 @@ pub fn claude_agent_dirs(project_dir: Option<&Path>) -> Vec<PathBuf> {
 
 /// The version in the marker of the file we generated for agent `id` in the first of
 /// `dirs` that has one (edited or not; the same test the OpenCode plugin's
-/// `managedAgentVersion` applies), or `None` when no directory holds one.
+/// `managedAgentVersion` applies, which also rejects `sv-` ids), or `None` when no directory
+/// holds one. Rust does not reject `sv-` here: `reminder.rs` first checks that `id` is a
+/// vault agent, which a reserved id never is.
 pub fn managed_agent_version(dirs: &[PathBuf], id: &str) -> Option<i64> {
     if validate_id(id).is_err() {
         return None;
