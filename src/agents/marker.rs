@@ -123,7 +123,29 @@ pub fn managed_files(dir: &Path) -> Vec<(PathBuf, FileState)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::{BUILTINS, Target, builtin, render, render::render_pinned};
+    use crate::{
+        agents::{Agent, Target, render, render::render_pinned},
+        vault::AgentMeta,
+    };
+
+    fn agent(id: &str) -> Agent {
+        Agent {
+            id: id.to_owned(),
+            version: 1,
+            description: "Reviews diffs.".to_owned(),
+            content: "## Output contract\nA verdict.".to_owned(),
+            meta: AgentMeta {
+                role: "subagent".to_owned(),
+                tier: "mid".to_owned(),
+                effort: None,
+                tools: None,
+                skills: Vec::new(),
+            },
+            deprecated: false,
+            scope: None,
+            skill_versions: Vec::new(),
+        }
+    }
 
     #[test]
     fn marker_must_be_strict_and_match_the_stem() {
@@ -145,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_pinned_model_round_trips_through_the_marker_without_touching_the_hash() {
-        let agent = builtin("sv-mid").unwrap();
+        let agent = agent("reviewer");
         let model = Some(("ollama/llama3:8b".to_owned(), None));
         let (pinned, _) = render_pinned(
             Target::OpenCode,
@@ -154,11 +176,11 @@ mod tests {
             Some("ollama/llama3:8b"),
         );
         let (plain, _) = render(Target::OpenCode, &agent, model);
-        let marker = parse_marker(&pinned, "sv-mid").unwrap();
+        let marker = parse_marker(&pinned, "reviewer").unwrap();
         assert_eq!(marker.pin.as_deref(), Some("ollama/llama3:8b"));
         assert_eq!(marker.hash, hash8(&pinned));
         assert_eq!(hash8(&pinned), hash8(&plain));
-        assert_eq!(parse_marker(&plain, "sv-mid").unwrap().pin, None);
+        assert_eq!(parse_marker(&plain, "reviewer").unwrap().pin, None);
         for bad in [":model=", ":model=a b", ":other=x"] {
             let text = format!(
                 "---\nname: a\n---\n<!-- skillvolution-managed:agent:my-agent:v3:0123abcd{bad} -->\n"
@@ -179,14 +201,12 @@ mod tests {
     }
 
     #[test]
-    fn rendered_files_are_managed_and_every_builtin_parses() {
-        for (id, _) in BUILTINS {
-            let agent = builtin(id).unwrap();
-            for target in Target::all() {
-                let (text, _) = render(target, &agent, None);
-                let marker = parse_marker(&text, id).unwrap();
-                assert_eq!(marker.hash, hash8(&text));
-            }
+    fn rendered_files_are_managed() {
+        let agent = agent("reviewer");
+        for target in Target::all() {
+            let (text, _) = render(target, &agent, None);
+            let marker = parse_marker(&text, "reviewer").unwrap();
+            assert_eq!(marker.hash, hash8(&text));
         }
     }
 }

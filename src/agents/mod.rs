@@ -1,6 +1,6 @@
-//! Subagent files generated from vault agents (and the built-in tier agents) for Claude
-//! Code and OpenCode: rendering, the marker that tells our files from the user's, and the
-//! `add` / `remove` / `sync` / `import` operations behind `skillvolution agents`.
+//! Subagent files generated from vault agents for Claude Code and OpenCode: rendering, the
+//! marker that tells our files from the user's, and the `add` / `remove` / `sync` / `import`
+//! operations behind `skillvolution agents`.
 //!
 //! A generated file carries `<!-- skillvolution-managed:agent:<id>:v<N>:<hash8> -->` right
 //! after its frontmatter. The hash covers the whole file except marker lines, so a hand
@@ -30,30 +30,18 @@ pub use plan::{
     claude_agent_dirs, configured_targets, install_scope, is_outdated, managed_agent_version,
 };
 pub use render::render;
-pub use resolve::{Agent, builtin, builtin_source, resolve};
+pub use resolve::{Agent, resolve};
 pub(crate) use resolve::{canonical, same_dir};
-pub(crate) use sync::left_behind_note;
 pub use sync::{
     AgentChange, Refresh, log_agent_events, refresh_outdated, retire_project_copies, sync,
     sync_with_changes,
 };
+pub(crate) use sync::{RETIRED_EDITED, left_behind_note};
 
-pub const BUILTINS: [(&str, &str); 3] = [
-    (
-        "sv-high",
-        include_str!("../../assets/agents/sv-high/AGENT.md"),
-    ),
-    (
-        "sv-mid",
-        include_str!("../../assets/agents/sv-mid/AGENT.md"),
-    ),
-    (
-        "sv-low",
-        include_str!("../../assets/agents/sv-low/AGENT.md"),
-    ),
-];
-/// Bump when a built-in asset changes so `sync` regenerates it.
-pub const BUILTIN_VERSION: i64 = 1;
+/// Ids of the built-in agents that older versions installed. They no longer exist; their
+/// managed copies are removed by `agents sync` and at session start, and `sv-` stays
+/// reserved so no vault agent can take over the name.
+pub(crate) const RETIRED_BUILTINS: [&str; 3] = ["sv-high", "sv-mid", "sv-low"];
 
 /// A client that supports subagents: a `ClientKind` whose spec has an `AgentSpec`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

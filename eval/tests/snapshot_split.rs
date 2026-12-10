@@ -83,15 +83,8 @@ fn snapshot_keeps_global_items_and_drops_project_and_deprecated() {
 
     let mut found: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
     found.sort();
-    assert_eq!(
-        found,
-        ["global-a", "global-b", "sv-high", "sv-low", "sv-mid"]
-    );
-    let builtin: Vec<bool> = items
-        .iter()
-        .map(|i| i["builtin"].as_bool().unwrap())
-        .collect();
-    assert_eq!(builtin.iter().filter(|b| **b).count(), 3);
+    assert_eq!(found, ["global-a", "global-b"]);
+    assert!(items.iter().all(|i| i["builtin"] == false));
 }
 
 #[test]
@@ -136,7 +129,6 @@ fn split_holds_out_about_thirty_percent_by_whole_clusters() {
     assert_eq!(result["seed"], 20261208);
     let unseen = ids(&result["unseen"]);
     assert!([5, 10].contains(&unseen.len()), "unseen: {unseen:?}");
-    assert!(unseen.iter().all(|id| !id.starts_with("sv-")));
     for cluster in result["clusters"].as_array().unwrap() {
         let cluster = ids(cluster);
         let held_out = cluster.iter().filter(|id| unseen.contains(id)).count();

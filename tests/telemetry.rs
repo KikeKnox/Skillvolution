@@ -69,15 +69,15 @@ fn seeded(dir: &Path) -> std::path::PathBuf {
         recent,
         "delegation",
         Some("claude-code"),
-        Some("sv-mid"),
-        json!({"source": "builtin", "model": "sonnet"}),
+        Some("Explore"),
+        json!({"source": "other", "model": "sonnet"}),
     );
     ev(
         recent,
         "delegation",
         Some("claude-code"),
-        Some("sv-mid"),
-        json!({"source": "builtin", "model": null}),
+        Some("Explore"),
+        json!({"source": "other", "model": null}),
     );
     ev(
         recent,
@@ -141,7 +141,7 @@ fn the_summary_aggregates_searches_loads_usage_and_errors() {
     );
     assert_eq!(
         report["usage"]["delegations_by_agent"],
-        json!([{"name": "sv-mid", "count": 2}])
+        json!([{"name": "Explore", "count": 2}])
     );
     assert_eq!(
         report["usage"]["delegations_by_model"],
@@ -216,7 +216,7 @@ fn events_lists_newest_first_filtered_by_kind_since_and_limit() {
     assert_eq!(list(&["--kind", "search", "--since", "30d"]).len(), 4);
     assert_eq!(list(&["--limit", "3"]).len(), 3);
     let delegation = &list(&["--kind", "delegation"])[0];
-    assert_eq!(delegation["subject"], "sv-mid");
+    assert_eq!(delegation["subject"], "Explore");
     assert_eq!(delegation["client"], "claude-code");
 
     let text = stdout(&run(
@@ -230,7 +230,7 @@ fn events_lists_newest_first_filtered_by_kind_since_and_limit() {
             "1",
         ],
     ));
-    assert!(text.contains("delegation [claude-code] sv-mid"), "{text}");
+    assert!(text.contains("delegation [claude-code] Explore"), "{text}");
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn lifetime_history_outlives_the_event_retention() {
     );
     assert_eq!(
         report["delegations_by_agent"],
-        json!([{"name": "sv-mid", "count": 2}])
+        json!([{"name": "Explore", "count": 2}])
     );
     assert_eq!(
         report["delegations_by_model"],
@@ -412,7 +412,7 @@ fn a_skills_history_has_its_dates_uses_and_outcomes() {
         json!({"helped": 1, "failed": 0, "not_applicable": 0})
     );
     // A delegated agent that was never published still has a history.
-    let agent = history(&db, Some("sv-mid"));
+    let agent = history(&db, Some("Explore"));
     assert_eq!(agent["kind"], Value::Null);
     assert_eq!(agent["uses"], 2);
 

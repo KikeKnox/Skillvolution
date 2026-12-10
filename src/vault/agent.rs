@@ -32,7 +32,7 @@ const RESERVED_AGENT_IDS: [&str; 14] = [
 /// Why no vault agent may use `id` (agents only; skills may), or `None` when it is free.
 pub fn reserved_agent_id(id: &str) -> Option<&'static str> {
     if id.starts_with("sv-") {
-        Some("the `sv-` prefix is reserved for built-in agents")
+        Some("the `sv-` prefix is reserved (it named the retired built-in agents)")
     } else if RESERVED_AGENT_IDS.contains(&id) {
         Some("it would shadow a client built-in agent or a managed skill")
     } else {

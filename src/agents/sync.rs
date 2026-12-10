@@ -1,5 +1,5 @@
 use super::{
-    Agent, FileState, Target, builtin, file_state,
+    Agent, FileState, RETIRED_BUILTINS, Target, file_state,
     import::strip_skills_line,
     install::exclude_from_git,
     managed_files,
@@ -57,7 +57,7 @@ fn flags(vault: &Vault, old: i64, agent: &Agent, old_text: &str) -> Vec<String> 
         changes.into_iter().map(|c| format!("  ! {c}")).collect()
     };
     let mut pins = flag(pin_changes(agent, old_text, &[]));
-    if old == agent.version || builtin(&agent.id).is_some() {
+    if old == agent.version {
         return pins;
     }
     let Ok(previous) = vault.inspect(&agent.id, old) else {
@@ -114,7 +114,7 @@ fn flags(vault: &Vault, old: i64, agent: &Agent, old_text: &str) -> Vec<String> 
 /// tier change, added skills or widened tools, or a previous revision that cannot be
 /// compared against.
 fn needs_review(vault: &Vault, old: i64, agent: &Agent) -> bool {
-    if old == agent.version || builtin(&agent.id).is_some() {
+    if old == agent.version {
         return false;
     }
     let Ok(previous) = vault.inspect(&agent.id, old) else {
@@ -181,6 +181,15 @@ fn rendering_changes(agent: &Agent, old: &str, new: &str) -> Vec<String> {
     changes
 }
 
+/// The paths `edits` write and the paths they delete, for the `.git/info/exclude` lines.
+fn touched_paths(edits: &[Edit]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (writes, deletes): (Vec<&Edit>, Vec<&Edit>) = edits
+        .iter()
+        .partition(|edit| matches!(edit, Edit::Write(..)));
+    let paths = |edits: Vec<&Edit>| edits.into_iter().map(|e| e.path().to_path_buf()).collect();
+    (paths(writes), paths(deletes))
+}
+
 /// Regenerates our unedited files from the vault. Without `apply` it only reports. With
 /// `force`, hand-edited managed files are regenerated too, after a backup.
 pub fn sync(
@@ -214,6 +223,24 @@ pub fn sync_with_changes(
             };
             let id = &marker.id;
             let edited = matches!(state, FileState::Edited(_));
+            if RETIRED_BUILTINS.contains(&id.as_str()) {
+                if edited {
+                    lines.push(format!("[retired] {name} {id}: {RETIRED_EDITED}"));
+                } else {
+                    let outcome = if apply { "removed" } else { "would be removed" };
+                    lines.push(format!(
+                        "[retired] {name} {id}: built-in agent retired; {outcome}"
+                    ));
+                    edits.push(Edit::Delete(path));
+                    changes.push(AgentChange {
+                        kind: "agent_remove",
+                        target,
+                        id: id.clone(),
+                        version: None,
+                    });
+                }
+                continue;
+            }
             if edited && !force {
                 lines.push(format!(
                     "[edited] {name} {id}: edited by hand; skipped (`--apply --force` overwrites it after a backup)"
@@ -281,21 +308,27 @@ pub fn sync_with_changes(
             edits.push(Edit::Write(plan.path, plan.text));
         }
     }
-    let updates = edits.len();
+    let (written, deleted) = touched_paths(&edits);
+    let (updates, removals) = (written.len(), deleted.len());
     if apply {
-        let written: Vec<PathBuf> = edits.iter().map(|e| e.path().to_path_buf()).collect();
         setup::validate_edits(&edits)?;
         backups
             .iter()
             .try_for_each(|path| setup::backup_file(path))?;
         setup::write_all(edits)?;
         lines.extend(exclude_from_git(project_dir, &written, true));
+        exclude_from_git(project_dir, &deleted, false);
         lines.push(format!("{updates} file(s) updated, {unchanged} unchanged."));
     } else {
         lines.push(format!("{unchanged} unchanged."));
         if updates > 0 {
             lines.push(format!(
                 "dry run: re-run with --apply to write {updates} file(s)"
+            ));
+        }
+        if removals > 0 {
+            lines.push(format!(
+                "dry run: re-run with --apply to remove {removals} retired file(s)"
             ));
         }
     }
@@ -325,11 +358,16 @@ pub(crate) fn session_levels(
     project.into_iter().chain([(user_dir, None)]).collect()
 }
 
+/// Why a hand-edited copy of a retired built-in agent stays; shared by `sync` and `doctor`.
+pub(crate) const RETIRED_EDITED: &str = "edited by hand; left in place, delete it if unused";
+
 /// What a session-start refresh did.
 #[derive(Debug, Default)]
 pub struct Refresh {
     /// Each file rewritten, with its scope (`project` or `global`).
     pub updated: Vec<(AgentChange, &'static str)>,
+    /// Each retired built-in agent file deleted (`agent_remove`), with its scope.
+    pub retired: Vec<(AgentChange, &'static str)>,
     /// The agents left at their installed version because `sync` flags the new one for
     /// review (`needs_review`): client, id and the vault's version, once per client.
     pub needs_review: Vec<(Target, String, i64)>,
@@ -339,7 +377,8 @@ pub struct Refresh {
 /// project and the per-user directories (every client) that `is_outdated`. Hand-edited
 /// and foreign files are never touched, nor files whose agent is gone, deprecated or
 /// misplaced, nor a new version that changes the tier, adds skills or widens the tools
-/// (`needs_review`: those wait for `agents sync`).
+/// (`needs_review`: those wait for `agents sync`). Unedited copies of the retired built-in
+/// agents are deleted.
 pub fn refresh_outdated(
     vault: &Vault,
     project_key: Option<&str>,
@@ -351,10 +390,23 @@ pub fn refresh_outdated(
         for (dir, level) in session_levels(target, project_dir) {
             let key = level.and(project_key);
             let mut edits = Vec::new();
-            for (_, state) in managed_files(&dir) {
+            for (path, state) in managed_files(&dir) {
                 let FileState::Managed(marker) = &state else {
                     continue;
                 };
+                if RETIRED_BUILTINS.contains(&marker.id.as_str()) {
+                    edits.push(Edit::Delete(path));
+                    refresh.retired.push((
+                        AgentChange {
+                            kind: "agent_remove",
+                            target,
+                            id: marker.id.clone(),
+                            version: None,
+                        },
+                        install_scope(target, level),
+                    ));
+                    continue;
+                }
                 let Ok(agent) = resolve(vault, &marker.id, key) else {
                     continue;
                 };
@@ -386,10 +438,11 @@ pub fn refresh_outdated(
             if edits.is_empty() {
                 continue;
             }
-            let written: Vec<PathBuf> = edits.iter().map(|e| e.path().to_path_buf()).collect();
+            let (written, deleted) = touched_paths(&edits);
             setup::validate_edits(&edits)?;
             setup::write_all(edits)?;
             exclude_from_git(level, &written, true);
+            exclude_from_git(level, &deleted, false);
         }
     }
     Ok(refresh)

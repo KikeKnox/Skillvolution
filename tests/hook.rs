@@ -334,12 +334,12 @@ fn delegating_to_a_vault_agent_with_no_generated_file_is_not_work() {
 }
 
 #[test]
-fn delegating_to_builtin_unknown_or_failed_agents_is_not_work() {
+fn delegating_to_client_own_unknown_or_failed_agents_is_not_work() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = Vault::open(&dir.path().join("skills.db")).unwrap();
     Draft::new("reviewer").publish_agent(&mut vault);
     for lines in [
-        vec![delegation("Agent", "sv-mid")],
+        vec![delegation("Agent", "Explore")],
         vec![delegation("Agent", "no-such-agent")],
         vec![
             delegation("Agent", "reviewer"),
@@ -1620,9 +1620,9 @@ fn the_reason_names_each_delegated_vault_agent_once_with_its_installed_version()
             tool_result("delegate-counter-agent", false),
             delegation("Agent", "reviewer"),
             tool_result("delegate-reviewer", false),
-            // A repeat and a built-in add nothing.
+            // A repeat and a client's own agent add nothing.
             delegation("Task", "counter-agent"),
-            delegation("Agent", "sv-low"),
+            delegation("Agent", "Explore"),
         ],
     );
     let reason = hook::stop(

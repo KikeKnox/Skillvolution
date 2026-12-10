@@ -1,5 +1,5 @@
 use super::{
-    FileState, Target, builtin, file_state,
+    FileState, Target, file_state,
     models::model_for,
     render::{REPORT_LINE, SKILLS_LINE},
     sync::front_pairs,
@@ -110,28 +110,22 @@ fn import_file(vault: &Vault, path: &Path) -> Result<Imported> {
     let edited = matches!(state, FileState::Edited(_));
     let mut vault_skills_scope = None;
 
-    // Our own file: the abstract metadata comes from the vault (or the built-in), the
-    // prompt and description from the file as it is now.
+    // Our own file: the abstract metadata comes from the vault, the prompt and
+    // description from the file as it is now.
     let (id, meta, tags, scope) = if let Some(marker) = marker {
-        let (meta, tags, scope) = match builtin(&marker.id) {
-            Some(agent) => (agent.meta, Vec::new(), None),
-            None => {
-                let revision = vault.inspect(&marker.id, marker.version)?;
-                let meta = revision
-                    .meta
-                    .with_context(|| format!("{} is not an agent in the vault", marker.id))?;
-                let current = vault.published_version(&marker.id)?;
-                if marker.version < current {
-                    notes.push(format!(
-                        "file is from v{}; the vault is at v{current} (metadata taken from v{})",
-                        marker.version, marker.version
-                    ));
-                }
-                vault_skills_scope = revision.scope.clone();
-                (meta, revision.tags, revision.scope)
-            }
-        };
-        (marker.id, meta, tags, scope)
+        let revision = vault.inspect(&marker.id, marker.version)?;
+        let meta = revision
+            .meta
+            .with_context(|| format!("{} is not an agent in the vault", marker.id))?;
+        let current = vault.published_version(&marker.id)?;
+        if marker.version < current {
+            notes.push(format!(
+                "file is from v{}; the vault is at v{current} (metadata taken from v{})",
+                marker.version, marker.version
+            ));
+        }
+        vault_skills_scope = revision.scope.clone();
+        (marker.id, meta, revision.tags, revision.scope)
     } else {
         ensure!(
             !front_pairs(&text).iter().any(|(key, _)| key == "mode")

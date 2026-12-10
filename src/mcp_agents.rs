@@ -47,9 +47,8 @@ pub fn without_subagents(scope: &Scope) -> Option<ClientKind> {
         .filter(|kind| Target::from_kind(*kind).is_none())
 }
 
-/// The agents visible from the project (vault ones, then the built-in tier agents) whose
-/// id, description or tier match a word of `query` (all of them for an empty query),
-/// best match first, with where each is installed and whether that copy is outdated.
+/// The agents visible from the project whose id, description or tier match a word of
+/// `query` (all of them for an empty query), best match first, with where each is installed and whether that copy is outdated.
 pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64) -> Result<Value> {
     check_page(limit, offset)?;
     ensure!(
@@ -59,12 +58,11 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
     if let Some(kind) = without_subagents(scope) {
         return Ok(no_subagents_answer(kind, "lexical"));
     }
-    let mut ids: Vec<String> = vault
+    let ids: Vec<String> = vault
         .all_visible(scope.project, "agent")?
         .into_iter()
         .map(|agent| agent.id)
         .collect();
-    ids.extend(agents::BUILTINS.iter().map(|(id, _)| (*id).to_owned()));
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
@@ -81,14 +79,14 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
             hits.push((score, agent));
         }
     }
-    // Stable: equal scores keep vault order, then the built-ins.
+    // Stable: equal scores keep vault order.
     hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let hits = hits.into_iter().map(|(_, agent)| (None, agent)).collect();
     page(vault, scope, hits, limit, offset, "lexical")
 }
 
 /// The vault agents System 1 scored (`scores`: id and score, already filtered and best
-/// first), then the built-in tier agents, which are never scored and always listed.
+/// first).
 pub fn search_scored(
     vault: &Vault,
     scope: &Scope,
@@ -97,15 +95,13 @@ pub fn search_scored(
     offset: i64,
 ) -> Result<Value> {
     check_page(limit, offset)?;
-    let scored = scores.iter().filter_map(|(id, score)| {
-        let agent = agents::resolve(vault, id, scope.project).ok()?;
-        Some((Some(*score), agent))
-    });
-    let builtins = agents::BUILTINS
+    let hits = scores
         .iter()
-        .filter_map(|(id, _)| agents::resolve(vault, id, scope.project).ok())
-        .map(|agent| (None, agent));
-    let hits = scored.chain(builtins).collect();
+        .filter_map(|(id, score)| {
+            let agent = agents::resolve(vault, id, scope.project).ok()?;
+            Some((Some(*score), agent))
+        })
+        .collect();
     page(vault, scope, hits, limit, offset, "system1")
 }
 

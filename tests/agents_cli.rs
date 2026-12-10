@@ -223,16 +223,11 @@ fn list_shows_tiers_and_says_so_when_there_is_nothing() {
 }
 
 #[test]
-fn get_prints_builtins_and_show_labels_agents_readably() {
+fn get_refuses_the_retired_builtins_and_show_labels_agents_readably() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("skills.db");
-    let builtin = run(&db, &["get", "sv-mid"]);
-    assert_success(&builtin);
-    assert!(
-        stdout(&builtin).contains("name: sv-mid"),
-        "{}",
-        stdout(&builtin)
-    );
+    let retired = run(&db, &["get", "sv-mid"]);
+    assert!(!retired.status.success(), "sv-mid is no longer a built-in");
     let file = write(dir.path(), "reviewer/AGENT.md", &agent_text("skills: []\n"));
     assert_success(&run(&db, &["publish", file.to_str().unwrap()]));
     let shown = stdout(&run(&db, &["show", "reviewer"]));

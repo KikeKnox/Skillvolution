@@ -2,7 +2,7 @@
 name: agent-evaluation
 description: Use when judging whether a candidate subagent deserves to become a shared Skillvolution vault agent (keep global, keep project, or discard), when reviewing or rewriting an existing vault agent, or when a vault agent keeps collecting failed reports. Gives the agent rubric, the hard gates, and the exact verdict format publish_agent expects.
 ---
-<!-- skillvolution-managed:agent-evaluation:v1 -->
+<!-- skillvolution-managed:agent-evaluation:v2 -->
 # Agent evaluation
 
 A vault agent is a subagent another orchestrator will delegate to without knowing you: it gets a task, runs its own prompt, and hands back what its output contract promises. It earns its place only if delegating to it is cheaper and more reliable than writing a task prompt for a generic worker. Your job is to keep the vault small and sharp: most candidates should be discarded, and the ones you keep should leave your hands better written than they arrived.
@@ -18,7 +18,7 @@ You are usually a fresh subagent handed only a candidate. Judge the text in fron
 
 ## Procedure
 
-1. **Check for duplicates.** If the vault tools are available, run `search_agents` (read-only) with the candidate's work as keywords; if you have a shell, read the closest agent's prompt with `skillvolution get <id>`. Same work and the candidate adds nothing → `discard`. Same work with a real improvement → keep, as a full merged replacement of that agent (its id, `expected_version` = its version), never a second agent. A candidate that only restates what the built-in workers `sv-high`, `sv-mid`, `sv-low` do with a good task prompt → `discard`. Never call `install_agent`, `publish_agent`, `publish_skill` or `report_skill_outcome`.
+1. **Check for duplicates.** If the vault tools are available, run `search_agents` (read-only) with the candidate's work as keywords; if you have a shell, read the closest agent's prompt with `skillvolution get <id>`. Same work and the candidate adds nothing → `discard`. Same work with a real improvement → keep, as a full merged replacement of that agent (its id, `expected_version` = its version), never a second agent. A candidate that only restates what a generic agent does with a good task prompt → `discard`. Never call `install_agent`, `publish_agent`, `publish_skill` or `report_skill_outcome`.
 2. **Apply the hard gates.** Any gate that fails means `discard` — no score can rescue it:
    - **Bounded role**: one kind of work, named in the description and `## Role`, with what is out of scope. A "does anything" or "senior engineer" agent fails.
    - **No delegation**: nothing in the prompt tells the agent to spawn, call, or hand work to another agent or subagent (`Agent`, `Task`, `task`, `subagent`, `run_subagent`, "ask another agent"); `tools` is declared, because leaving it out grants every tool and leaves delegation allowed in the generated file.
@@ -84,7 +84,7 @@ When an agent collects failed reports, read the failure notes and the current pr
 
 ## Pitfalls
 
-- Being generous. A vault full of overlapping agents makes the orchestrator's choice worse, not better; a good task prompt to `sv-mid` beats a weak specialist.
+- Being generous. A vault full of overlapping agents makes the orchestrator's choice worse, not better; a good task prompt to a generic agent beats a weak specialist.
 - Granting tools "just in case". Every extra tool widens what a delegated agent can break, and an omitted `tools` list also lets it delegate in turn.
 - A high tier by default. It costs more on every delegation; pick the lowest tier that the evidenced work needed.
 - An output contract the orchestrator cannot check ("report back", "explain your changes"): it forces the orchestrator to redo the work to trust it.

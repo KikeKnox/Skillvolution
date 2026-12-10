@@ -738,7 +738,7 @@ fn import_refuses_reserved_agent_ids_but_not_skills_with_those_ids() {
     Draft::new("explore").publish(&mut vault);
     let json = vault.export_json().unwrap();
     let (_other_dir, mut target) = open();
-    for id in ["sv-mid", "plan"] {
+    for id in ["sv-reviewer", "plan"] {
         let renamed = json.replace("\"reviewer\"", &format!("\"{id}\""));
         let error = target.import_json(&renamed).unwrap_err().to_string();
         assert!(error.contains("reserved"), "{id}: {error}");

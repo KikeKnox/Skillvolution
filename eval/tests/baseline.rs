@@ -36,7 +36,12 @@ fn data_dir() -> tempfile::TempDir {
             "Use when changing a sqlite schema with versioned migrations",
             &["sqlite", "migrations", "schema"],
         ),
-        item("sv-mid", true, "Built-in tier agent for docker work", &[]),
+        item(
+            "legacy-agent",
+            true,
+            "Snapshot item from before the built-ins were retired",
+            &[],
+        ),
     ];
     let path = |name: &str| dir.path().join(name);
     fs::write(path("items.json"), serde_json::to_string(&items).unwrap()).unwrap();

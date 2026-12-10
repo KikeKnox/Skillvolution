@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use skillvolution::agents::{BUILTINS, builtin};
 use std::{fs, path::Path};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -10,6 +9,8 @@ pub struct Item {
     pub id: String,
     pub version: i64,
     pub kind: String,
+    /// Only in snapshots made before the built-in agents were retired.
+    #[serde(default)]
     pub builtin: bool,
     pub description: String,
     pub tags: Vec<String>,
@@ -22,7 +23,6 @@ impl Item {
         id: String,
         version: i64,
         kind: String,
-        builtin: bool,
         description: String,
         tags: Vec<String>,
         content: String,
@@ -32,7 +32,7 @@ impl Item {
             id,
             version,
             kind,
-            builtin,
+            builtin: false,
             description,
             tags,
             content,
@@ -46,13 +46,12 @@ pub fn load_items(path: &Path) -> Result<Vec<Item>> {
     serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
-/// Writes the vault's global, non-deprecated items plus the built-in agents to `out`.
+/// Writes the vault's global, non-deprecated items to `out`.
 /// Reads `db` with rusqlite in read-only mode: `Vault::open` would migrate it.
 pub fn snapshot(db: &Path, out: &Path) -> Result<usize> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("open {} read-only", db.display()))?;
-    let mut items = vault_items(&conn)?;
-    items.extend(builtin_items());
+    let items = vault_items(&conn)?;
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -73,7 +72,6 @@ fn vault_items(conn: &Connection) -> Result<Vec<Item>> {
                 row.get(0)?,
                 row.get(1)?,
                 row.get(5)?,
-                false,
                 row.get(2)?,
                 tags.split_whitespace().map(str::to_owned).collect(),
                 row.get(4)?,
@@ -81,22 +79,4 @@ fn vault_items(conn: &Connection) -> Result<Vec<Item>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(items)
-}
-
-fn builtin_items() -> Vec<Item> {
-    BUILTINS
-        .iter()
-        .filter_map(|(id, _)| builtin(id))
-        .map(|agent| {
-            Item::new(
-                agent.id,
-                agent.version,
-                "agent".into(),
-                true,
-                agent.description,
-                Vec::new(),
-                agent.content,
-            )
-        })
-        .collect()
 }

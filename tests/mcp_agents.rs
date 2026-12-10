@@ -104,6 +104,19 @@ impl Sandbox {
         self.ok(&args);
     }
 
+    /// Publishes `helper-low`, a second vault agent of tier low.
+    fn publish_helper(&self) {
+        let file = self.home.join("src/helper-low/AGENT.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            "---\nname: helper-low\ndescription: Use for quick lookups\ntier: low\n---\n\
+             ## Output contract\nAnswers.\n",
+        )
+        .unwrap();
+        self.ok(&["publish", file.to_str().unwrap()]);
+    }
+
     fn vault(&self) -> Vault {
         Vault::open(&self.db).unwrap()
     }
@@ -254,20 +267,29 @@ fn search_agents_reports_tier_install_state_and_staleness_without_bodies() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|a| a["id"] != "sv-low"),
+            .all(|a| a["id"] != "helper-low"),
         "{found}"
     );
 
-    // The empty query lists the built-in tier agents too.
+    // The empty query lists every vault agent, and only those.
+    sandbox.publish_helper();
     let all = sandbox
         .one(Some("claude-code"), "search_agents", json!({}))
         .unwrap();
-    assert_eq!(agent(&all, "sv-low")["tier"], "low");
+    assert_eq!(agent(&all, "helper-low")["tier"], "low");
+    assert!(
+        all["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| !a["id"].as_str().unwrap().starts_with("sv-")),
+        "{all}"
+    );
 
     sandbox.ok(&["agents", "add", "reviewer"]);
     let bin = sandbox.bin.to_str().unwrap();
     sandbox.ok(&["setup", "--client", "claude-code", "--bin", bin]);
-    sandbox.ok(&["agents", "add", "--global", "sv-low"]);
+    sandbox.ok(&["agents", "add", "--global", "helper-low"]);
     sandbox.publish("Reviews diffs carefully.");
     let all = sandbox
         .one(Some("claude-code"), "search_agents", json!({}))
@@ -276,8 +298,8 @@ fn search_agents_reports_tier_install_state_and_staleness_without_bodies() {
     assert_eq!(reviewer["version"], 2);
     assert_eq!(reviewer["installed"], "local");
     assert_eq!(reviewer["outdated"], true);
-    assert_eq!(agent(&all, "sv-low")["installed"], "global");
-    assert_eq!(agent(&all, "sv-low")["outdated"], false);
+    assert_eq!(agent(&all, "helper-low")["installed"], "global");
+    assert_eq!(agent(&all, "helper-low")["outdated"], false);
 }
 
 #[test]

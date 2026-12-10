@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, whenever a "vault skills matching this request" suggestion appears, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v16 -->
+<!-- skillvolution-managed:evolution:v17 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -124,11 +124,11 @@ Call `publish_skill` with id, description, tags, content, scope, `evidence`, `ex
 
 Vault agents are subagents with a bounded role, a tier (`high`, `mid`, `low`) and an output contract. Their prompt runs only inside the subagent: no tool returns it and `get_skill` refuses agents, so never load or paste an agent's prompt yourself.
 
-1. Before delegating non-trivial work, call `search_agents` with 2-5 English keywords for the work (e.g. `review diff`). It lists vault agents and the built-in workers `sv-high`, `sv-mid`, `sv-low`, with `installed` and `outdated`. Prefer a vault agent whose description fits over your client's generic agents.
+1. Before delegating non-trivial work, call `search_agents` with 2-5 English keywords for the work (e.g. `review diff`). It lists the vault agents, with `installed` and `outdated`. Prefer a vault agent whose description fits; if none does, delegate to your client's own generic agents.
 2. If the match is `installed: no` or `outdated: true`, call `install_agent` with its id. It returns how to delegate to it (tool and name) and whether the client must restart to see it; if it must, tell the user and delegate to an installed agent meanwhile.
 3. Call `list_models` for the agent's tier. Where `per_call` says how to pass a model, pass the first one (or a better fit) when delegating; where it says the client cannot take one, the model is fixed in the file — to change it, `install_agent` again with `model`.
 4. Delegate by the returned name with a self-contained task; the agent already has its procedure and output contract.
-5. Then call `report_skill_outcome` with the agent's id and version (from `install_agent`, `search_agents`, or the `<!-- skillvolution-managed:agent:<id>:v<N>:... -->` marker of its file), with the same three results as for skills. Skip `sv-high`, `sv-mid` and `sv-low`: they have no vault row.
+5. Then call `report_skill_outcome` with the agent's id and version (from `install_agent`, `search_agents`, or the `<!-- skillvolution-managed:agent:<id>:v<N>:... -->` marker of its file), with the same three results as for skills.
 
 To add an agent — the user asks for one, or you delegated the same kind of work several times with a hand-written prompt that worked — draft a candidate: `id`, `description` ("Use when <work to delegate>"), `tier`, the minimal `tools` (`read`, `edit`, `shell`, `web`, `mcp`), optional `skills`, and `content` with `## Role`, `## Procedure`, `## Output contract` (required), `## Limits`, in that order, never telling it to delegate. Evaluate it as in step 5, but tell the fresh subagent to follow the `agent-evaluation` skill, and give it the candidate, its evidence, and the closest agent's id and version from `search_agents` (not its prompt). Then call `publish_agent` with the evaluated fields, `evidence`, `expected_version`, and the verdict and reason verbatim, exactly as step 6 describes for skills; on `discard`, publish nothing. Never publish an agent prompt as a skill.
 

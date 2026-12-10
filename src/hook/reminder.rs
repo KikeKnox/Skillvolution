@@ -26,7 +26,7 @@ pub const CURSOR_WORK_TOOLS: &[&str] = ClientKind::Cursor.spec().hooks.work_tool
 // Keep in sync with REVIEW_REMINDER in assets/opencode/skillvolution.js (a test in
 // setup/plugin.rs checks it).
 pub const STOP_REASON: &str = "Skillvolution review: you edited files, loaded vault skills, or delegated to vault agents since the last review. \
-Follow the Report and Reflect steps of the evolution skill now: first call report_skill_outcome for every skill you loaded with get_skill and every vault agent you delegated to (not the built-in sv-high/sv-mid/sv-low) \
+Follow the Report and Reflect steps of the evolution skill now: first call report_skill_outcome for every skill you loaded with get_skill and every vault agent you delegated to \
 (helped, failed with the wrong step, or not_applicable); then, for any candidate lesson that meets every lesson criterion, \
 dispatch a fresh subagent that follows the skill-evaluation skill now (agent-evaluation for an agent) \
 — do not ask the user first — to judge it (global scope, project scope, or discard), then call publish_skill (publish_agent for an agent) with the verdict and its reason. \
@@ -144,9 +144,8 @@ pub(super) fn log_reminder(
     );
 }
 
-/// A `delegation` event: which agent, whether it is a built-in or a vault agent
-/// (anything else is the client's own), its tier when it has one, and the model when
-/// the tool call named it.
+/// A `delegation` event: which agent, whether it is a vault agent (anything else is the
+/// client's own), its tier when it has one, and the model when the tool call named it.
 fn record_delegation(
     vault: &Vault,
     project: Option<&str>,
@@ -155,15 +154,11 @@ fn record_delegation(
     agent: &str,
     model: Option<&str>,
 ) {
-    let (source, tier, version) = if let Some(builtin) = crate::agents::builtin(agent) {
-        ("builtin", Some(builtin.meta.tier), None)
-    } else {
-        match vault.get(agent, None, project) {
-            Ok(view) if view.kind == "agent" => {
-                ("vault", view.meta.map(|meta| meta.tier), Some(view.version))
-            }
-            _ => ("other", None, None),
+    let (source, tier, version) = match vault.get(agent, None, project) {
+        Ok(view) if view.kind == "agent" => {
+            ("vault", view.meta.map(|meta| meta.tier), Some(view.version))
         }
+        _ => ("other", None, None),
     };
     vault.log_event(
         Event::new("delegation")
@@ -276,7 +271,7 @@ fn scan_span(span: &[u8], hooks: &HookSpec) -> SpanScan {
 }
 
 /// `STOP_REASON`, followed by a line naming the vault agents delegated to (so the
-/// report is not misattributed to a built-in). The same format as the OpenCode plugin.
+/// report is not misattributed to a client's own agent). The same format as the OpenCode plugin.
 fn reason_with_delegations(delegated: &[(String, i64)]) -> Cow<'static, str> {
     if delegated.is_empty() {
         return Cow::Borrowed(STOP_REASON);

@@ -272,6 +272,55 @@ fn session_start_updates_stale_managed_files_but_never_edited_ones() {
 }
 
 #[test]
+fn session_start_deletes_unedited_copies_of_the_retired_built_ins_only() {
+    let sandbox = Sandbox::new();
+    sandbox.setup("claude-code");
+    sandbox.setup_global("claude-code");
+    sandbox.publish("reviewer", "mid", "Use when a diff needs review", false);
+    sandbox.ok(&["agents", "add", "reviewer"]);
+    // What an older version installed: our file under a retired built-in id.
+    let managed = read(&sandbox.claude("reviewer"));
+    let retired_copy = |id: &str| managed.replace("agent:reviewer:", &format!("agent:{id}:"));
+    let (project, user) = (sandbox.claude("sv-mid"), sandbox.user_claude("sv-low"));
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    fs::write(&project, retired_copy("sv-mid")).unwrap();
+    fs::write(&user, retired_copy("sv-low")).unwrap();
+    let edited = sandbox.claude("sv-high");
+    fs::write(&edited, format!("{}my notes\n", retired_copy("sv-high"))).unwrap();
+    let foreign = sandbox.user_claude("sv-high");
+    fs::write(&foreign, "mine\n").unwrap();
+
+    sandbox.session_start("claude-code");
+
+    assert!(!project.exists() && !user.exists());
+    assert!(edited.exists(), "an edited copy is left in place");
+    assert_eq!(
+        read(&foreign),
+        "mine\n",
+        "a file without our marker is never touched"
+    );
+    assert!(sandbox.claude("reviewer").exists());
+    let mut removed: Vec<_> = sandbox
+        .events("agent_remove")
+        .into_iter()
+        .map(|e| {
+            (
+                e.subject.unwrap(),
+                e.data["scope"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            ("sv-low".to_owned(), "global".to_owned()),
+            ("sv-mid".to_owned(), "project".to_owned())
+        ]
+    );
+}
+
+#[test]
 fn session_start_holds_an_update_sync_would_flag_and_applies_a_plain_one() {
     let sandbox = Sandbox::new();
     sandbox.setup("claude-code");

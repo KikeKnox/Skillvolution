@@ -17,7 +17,7 @@ fn system1_skills_description() -> String {
 }
 fn system1_agents_description() -> String {
     format!(
-        "Search the vault's subagents (and the built-in tier agents sv-high, sv-mid, sv-low) visible from this project, before delegating work to a subagent. Ranks vault agents by how well they match what you describe, using a local model, and returns only those scoring at least {THRESHOLD:.3}, best first, with a `score`; the built-in tier agents are always listed after them, without a score. An empty query lists them all. Returns `agents` (metadata only, never the prompt: id, version, tier, description, `installed` (local, global, both, or no) and `outdated` (an installed copy is an older version)), `total`, `has_more`, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). Install one with install_agent, delegate to it by the name install_agent returns, then call report_skill_outcome with its id and version. "
+        "Search the vault's subagents visible from this project, before delegating work to a subagent. Ranks vault agents by how well they match what you describe, using a local model, and returns only those scoring at least {THRESHOLD:.3}, best first, with a `score`. An empty query lists them all. Returns `agents` (metadata only, never the prompt: id, version, tier, description, `installed` (local, global, both, or no) and `outdated` (an installed copy is an older version)), `total`, `has_more`, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). Install one with install_agent, delegate to it by the name install_agent returns, then call report_skill_outcome with its id and version. "
     )
 }
 
@@ -73,7 +73,7 @@ fn all_tools() -> Value {
         },
         {
             "name": "report_skill_outcome",
-            "description": "After applying a skill loaded with get_skill, record whether it helped. Failures with a concrete note are the most valuable signal for improving skills. Also takes a vault agent id and version (from search_agents or install_agent), after delegating to that agent; not the built-in sv-high, sv-mid and sv-low, which have no vault row.",
+            "description": "After applying a skill loaded with get_skill, record whether it helped. Failures with a concrete note are the most valuable signal for improving skills. Also takes a vault agent id and version (from search_agents or install_agent), after delegating to that agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -125,7 +125,7 @@ fn all_tools() -> Value {
         },
         {
             "name": "search_agents",
-            "description": "Search the vault's subagents (and the built-in tier agents sv-high, sv-mid, sv-low) visible from this project, before delegating work to a subagent. Matches words in agent ids, descriptions and tiers; an empty query lists them all. Returns `agents` (metadata only, never the prompt: id, version, tier, description, `installed` (local, global, both, or no) and `outdated` (an installed copy is an older version)), `total`, and `has_more`. Install one with install_agent, delegate to it by the name install_agent returns, then call report_skill_outcome with its id and version.",
+            "description": "Search the vault's subagents visible from this project, before delegating work to a subagent. Matches words in agent ids, descriptions and tiers; an empty query lists them all. Returns `agents` (metadata only, never the prompt: id, version, tier, description, `installed` (local, global, both, or no) and `outdated` (an installed copy is an older version)), `total`, and `has_more`. Install one with install_agent, delegate to it by the name install_agent returns, then call report_skill_outcome with its id and version.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

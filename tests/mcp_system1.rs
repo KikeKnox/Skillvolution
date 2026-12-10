@@ -390,21 +390,15 @@ fn disabling_mid_session_falls_back_to_lexical() {
 }
 
 #[test]
-fn builtin_agents_are_listed_without_score() {
+fn search_agents_lists_only_scored_vault_agents() {
     let setup = Setup::new(true);
     setup.agent("reviewer", "rust async runtime tokio review");
     let mut mcp = setup.serve();
 
     let page = mcp.call("search_agents", json!({"query": RUST_QUERY}));
     assert_eq!(page["engine"], "system1");
-    assert_eq!(
-        ids(&page, "agents"),
-        ["reviewer", "sv-high", "sv-mid", "sv-low"]
-    );
+    assert_eq!(ids(&page, "agents"), ["reviewer"]);
     assert_eq!(page["agents"][0]["score"], 1.0);
-    for builtin in &page["agents"].as_array().unwrap()[1..] {
-        assert!(builtin.get("score").is_none(), "{builtin}");
-    }
 }
 
 #[test]

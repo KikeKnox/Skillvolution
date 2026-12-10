@@ -41,7 +41,7 @@ pub fn upkeep(
             Refresh::default()
         }
     };
-    for (change, scope) in &refreshed.updated {
+    for (change, scope) in refreshed.updated.iter().chain(&refreshed.retired) {
         log_changes(vault, std::slice::from_ref(change), scope, project);
     }
     match vault.claim_promotion_run() {

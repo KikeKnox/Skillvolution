@@ -90,28 +90,27 @@ pub(super) fn agent_checks(db: &Path) -> Vec<Check> {
                     continue;
                 };
                 let (id, shown) = (&marker.id, path.display());
+                if agents::RETIRED_BUILTINS.contains(&id.as_str()) {
+                    let advice = if matches!(state, FileState::Edited(_)) {
+                        agents::RETIRED_EDITED.to_owned()
+                    } else {
+                        format!("run `{}` to remove it", sync_command(at))
+                    };
+                    checks.push(Check::warn(
+                        &name,
+                        format!("{id} ({shown}) is a retired built-in agent; {advice}"),
+                    ));
+                    continue;
+                }
                 if at == 0 {
                     user_ids.push(id.clone());
                 } else {
                     project_ids.push(id.clone());
                 }
                 if matches!(state, FileState::Edited(_)) {
-                    let (advice, manual) = if agents::builtin(id).is_some() {
-                        (
-                            format!(
-                                "delete the file and re-run `skillvolution agents add {id}` \
-                                 (built-in ids are reserved, so it cannot be published)"
-                            ),
-                            "delete the file, then `skillvolution agents add <id>`",
-                        )
-                    } else {
-                        (
-                            "run `skillvolution agents import` on it and `skillvolution publish` \
-                             the result, or delete it"
-                                .to_owned(),
-                            "`skillvolution agents import <file> -o <dir>`, then `skillvolution publish <dir>`",
-                        )
-                    };
+                    let advice = "run `skillvolution agents import` on it and `skillvolution publish` \
+                         the result, or delete it";
+                    let manual = "`skillvolution agents import <file> -o <dir>`, then `skillvolution publish <dir>`";
                     checks.push(
                         Check::warn(
                             &name,
@@ -123,7 +122,6 @@ pub(super) fn agent_checks(db: &Path) -> Vec<Check> {
                     );
                     continue;
                 }
-                let builtin = agents::builtin(id);
                 // One lookup of the current published row visible from this project:
                 // (version, kind, deprecated, meta). Outer `None`: no readable vault.
                 let found = conn.as_ref().and_then(|conn| {
@@ -143,12 +141,9 @@ pub(super) fn agent_checks(db: &Path) -> Vec<Check> {
                     .optional()
                     .ok()
                 });
-                let meta = match &builtin {
-                    Some(agent) => Some(agent.meta.clone()),
-                    None => found.clone().flatten().and_then(|(_, _, _, meta)| {
-                        serde_json::from_str::<vault::AgentMeta>(&meta?).ok()
-                    }),
-                };
+                let meta = found.clone().flatten().and_then(|(_, _, _, meta)| {
+                    serde_json::from_str::<vault::AgentMeta>(&meta?).ok()
+                });
                 if file.model.is_none() {
                     let tier = meta
                         .as_ref()
@@ -165,16 +160,12 @@ pub(super) fn agent_checks(db: &Path) -> Vec<Check> {
                     .as_ref()
                     .and_then(|row| row.as_ref())
                     .is_some_and(|(_, kind, _, _)| kind == "agent");
-                let current = if builtin.is_some() {
-                    Some((agents::BUILTIN_VERSION, true))
-                } else {
-                    found.map(|row| match row {
-                        Some((version, kind, deprecated, _)) => {
-                            (version, kind == "agent" && !deprecated)
-                        }
-                        None => (0, false),
-                    })
-                };
+                let current = found.map(|row| match row {
+                    Some((version, kind, deprecated, _)) => {
+                        (version, kind == "agent" && !deprecated)
+                    }
+                    None => (0, false),
+                });
                 if matches!(current, Some((_, true)))
                     && let (Some(conn), Some(meta)) = (&conn, &meta)
                 {

@@ -272,8 +272,7 @@ pub(crate) enum AgentsCommand {
         #[command(subcommand)]
         action: Option<ModelsAction>,
     },
-    /// Write agent files (vault agents or built-in sv-high, sv-mid, sv-low) for the
-    /// configured clients.
+    /// Write agent files for vault agents to the configured clients.
     Add {
         /// Agent ids.
         #[arg(required = true)]

@@ -345,7 +345,7 @@ fn stop_records_delegations_and_the_review_reminder_lifecycle() {
         tool_use(
             "d2",
             "Agent",
-            json!({"subagent_type": "sv-low", "model": "haiku"}),
+            json!({"subagent_type": "Explore", "model": "haiku"}),
         ),
         tool_use("d3", "Agent", json!({"subagent_type": "general-purpose"})),
         tool_use("w1", "Edit", json!({"file_path": "/home/ana/x.rs"})),
@@ -368,7 +368,7 @@ fn stop_records_delegations_and_the_review_reminder_lifecycle() {
         seen,
         [
             ("reviewer", "vault", Some("mid"), None),
-            ("sv-low", "builtin", Some("low"), Some("haiku")),
+            ("Explore", "other", None, Some("haiku")),
             ("general-purpose", "other", None, None),
         ]
     );
@@ -528,7 +528,7 @@ fn opencode_plugin_hooks_record_delegations_reminders_and_suggestions_as_opencod
     delegate("p0", json!({"agent": "reviewer", "session": "o1"}));
     delegate(
         "p0",
-        json!({"agent": "sv-low", "model": "ollama/llama3", "session": "o1"}),
+        json!({"agent": "Explore", "model": "ollama/llama3", "session": "o1"}),
     );
     delegate("p0", json!({"agent": "general"}));
     let seen: Vec<_> = events(&db, Some("delegation"))
@@ -556,10 +556,10 @@ fn opencode_plugin_hooks_record_delegations_reminders_and_suggestions_as_opencod
             ),
             (
                 opencode(),
-                "sv-low".to_owned(),
+                "Explore".to_owned(),
                 None,
                 Some("o1".to_owned()),
-                json!({"source": "builtin", "level": "low", "model": "ollama/llama3"})
+                json!({"source": "other", "level": null, "model": "ollama/llama3"})
             ),
             (
                 opencode(),

@@ -288,10 +288,6 @@ fn main() -> Result<()> {
         } => {
             validate_project(&project)?;
             let project = resolve_project(project)?;
-            if let Some(text) = skillvolution::agents::builtin_source(&id) {
-                print!("{text}");
-                return Ok(());
-            }
             let skill = open(&cli.db)?.get(&id, version, project.as_deref())?;
             if skill.kind == "agent" {
                 print_agent_file(&skill);

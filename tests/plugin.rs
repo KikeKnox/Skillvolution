@@ -727,7 +727,7 @@ const global = await idle("g");
 await tool("subagent", "f", { agent: "reviewer", description: "d", prompt: "p" }, "error");
 const failedDelegation = await idle("f");
 // A per-call model is recorded with the delegation.
-await tool("subagent", "sm", { agent: "sv-low", model: "ollama/llama3", description: "d", prompt: "p" });
+await tool("subagent", "sm", { agent: "Explore", model: "ollama/llama3", description: "d", prompt: "p" });
 await idle("sm");
 // OpenCode 2 renamed apply_patch/multiedit: its `patch` tool edits files too.
 await tool("patch", "p2", { patch: "x" });
@@ -838,14 +838,14 @@ fn plugin_loads_and_works_under_the_opencode_2_loader() {
         serde_json::from_slice(&fs::read(temp.path().join("prompt-stdin.json")).unwrap()).unwrap();
     assert_eq!(stdin["prompt"], "fix the flaky cargo tests");
     assert_prompt_names_opencode(&temp);
-    // The failed delegation is not recorded; the built-in one carries its model.
+    // The failed delegation is not recorded; the client's own agent carries its model.
     assert_eq!(
         recorded_events(&temp),
         expected_events(&[
             ("delegation", "unmanaged", "u", None),
             ("delegation", "reviewer", "m", None),
             ("delegation", "global-reviewer", "g", None),
-            ("delegation", "sv-low", "sm", Some("ollama/llama3")),
+            ("delegation", "Explore", "sm", Some("ollama/llama3")),
             ("reminder", "", "top", None),
             ("reminder", "", "m", None),
             ("reminder", "", "g", None),

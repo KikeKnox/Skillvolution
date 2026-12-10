@@ -1,6 +1,6 @@
-use super::{BUILTIN_VERSION, BUILTINS, Target, render::fnv8};
+use super::{Target, render::fnv8};
 use crate::{
-    project, skill_file,
+    project,
     vault::{self, AgentMeta, Vault},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -16,7 +16,7 @@ pub struct Agent {
     pub content: String,
     pub meta: AgentMeta,
     pub deprecated: bool,
-    /// Project key for a project-scoped vault agent; `None` for global ones and built-ins.
+    /// Project key for a project-scoped vault agent; `None` for global ones.
     pub scope: Option<String>,
     /// The published version and a short content hash of each of `meta.skills` visible
     /// from the agent's scope when it was resolved; a skill that is not available has no
@@ -72,33 +72,8 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b || canonical(a) == canonical(b)
 }
 
-pub fn builtin_source(id: &str) -> Option<&'static str> {
-    BUILTINS
-        .iter()
-        .find(|(builtin, _)| *builtin == id)
-        .map(|(_, text)| *text)
-}
-
-pub fn builtin(id: &str) -> Option<Agent> {
-    let file = skill_file::parse(builtin_source(id)?);
-    let meta = file.agent_meta();
-    Some(Agent {
-        id: id.to_owned(),
-        version: BUILTIN_VERSION,
-        description: file.description?,
-        content: file.content,
-        meta,
-        deprecated: false,
-        scope: None,
-        skill_versions: Vec::new(),
-    })
-}
-
-/// A built-in, else the vault agent `id` visible from `project`.
+/// The vault agent `id` visible from `project`.
 pub fn resolve(vault: &Vault, id: &str, project: Option<&str>) -> Result<Agent> {
-    if let Some(agent) = builtin(id) {
-        return Ok(agent);
-    }
     if let Some(reason) = vault::reserved_agent_id(id) {
         bail!("agent id {id} is reserved: {reason}");
     }
