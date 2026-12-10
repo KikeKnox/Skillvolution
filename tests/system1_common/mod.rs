@@ -17,8 +17,17 @@ pub fn daemon_binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
         let exe = std::env::current_exe().unwrap();
-        // <target>/<profile>/deps/<test exe>
-        let profile_dir = exe.parent().unwrap().parent().unwrap();
+        // The test exe sits in <target>/<profile>/deps/ or, since cargo 1.100, deeper in
+        // <target>/<profile>/build/<pkg>/<hash>/: the profile is the nearest ancestor so named.
+        let profile_dir = exe
+            .ancestors()
+            .find(|dir| {
+                matches!(
+                    dir.file_name().and_then(|n| n.to_str()),
+                    Some("debug" | "release")
+                )
+            })
+            .expect("test executable is not under a debug or release directory");
         let target_dir = profile_dir.parent().unwrap();
         let mut build = Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()));
         build
