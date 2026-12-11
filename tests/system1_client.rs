@@ -86,7 +86,11 @@ fn the_client_spawns_the_daemon_once_and_scores() {
     assert_eq!(shown_score(pasta[1].1), 1.0);
 
     // With the binary gone nothing can be spawned, so this only works by reusing the daemon.
-    std::fs::remove_dir_all(home.system1_dir().join("bin")).unwrap();
+    // Renamed, not deleted: Windows refuses to delete a running executable.
+    for entry in std::fs::read_dir(home.system1_dir().join("bin")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::rename(&path, path.with_extension("moved")).unwrap();
+    }
     let mut second = Client::connect_or_spawn(&vault, TIMEOUT).unwrap();
     let pasta = second
         .score("pasta", &items(), Kind::Skill, TIMEOUT)

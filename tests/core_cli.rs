@@ -223,13 +223,12 @@ fn default_database_lives_in_dot_skillvolution_whatever_xdg_says() {
 
 #[test]
 #[cfg(windows)]
-fn default_database_prefers_local_app_data_on_windows() {
+fn a_new_windows_vault_goes_to_dot_skillvolution_not_local_app_data() {
     let dir = tempfile::tempdir().unwrap();
     let local_app_data = dir.path().join("Local");
-    let output = support::cli()
+    let output = support::isolated(dir.path())
         .arg("outcomes")
         .env("LOCALAPPDATA", &local_app_data)
-        .env_remove("XDG_DATA_HOME")
         .output()
         .unwrap();
     assert!(
@@ -237,7 +236,27 @@ fn default_database_prefers_local_app_data_on_windows() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(local_app_data.join("skillvolution/skills.db").exists());
+    assert!(dir.path().join(".skillvolution/skills.db").exists());
+    assert!(!local_app_data.join("skillvolution/skills.db").exists());
+}
+
+#[test]
+#[cfg(windows)]
+fn an_existing_local_app_data_vault_on_windows_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let local_app_data = dir.path().join("Local");
+    skillvolution::vault::Vault::open(&local_app_data.join("skillvolution/skills.db")).unwrap();
+    let output = support::isolated(dir.path())
+        .arg("outcomes")
+        .env("LOCALAPPDATA", &local_app_data)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!dir.path().join(".skillvolution/skills.db").exists());
 }
 
 #[test]
