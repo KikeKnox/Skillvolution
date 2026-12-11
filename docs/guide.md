@@ -353,7 +353,7 @@ runs.
 
 1. **System 1 first.** The hook connects to the running daemon (it never starts it) and
    asks it to score every skill visible to the project against the prompt. Every skill at
-   0.350 or more is suggested with its score, best first, with no cap on how many: the
+   0.200 or more is suggested with its score, best first, with no cap on how many: the
    model picks. Skills with net failures or net `not_applicable` reports (see step 5) are
    still left out. A daemon that is not running, whose model is not loaded, that is
    missing a vector, or that misses its time limit sends the prompt to the keyword path
@@ -425,7 +425,7 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
 
 - **What changes.** With System 1 enabled when the MCP server starts, the search tools
   take a work description of up to 2,000 characters and return only items with a
-  calibrated `score` of 0.350 or more (each item is scored as the better of its description-and-tags text and its body text), marked `engine: "system1"`. Otherwise results come
+  calibrated `score` of 0.200 or more (each item is scored as the better of its description-and-tags text and its body text), marked `engine: "system1"`. Otherwise results come
   from the keyword ranking, marked `engine: "lexical"`. Disabling applies from the next search; after
   enabling, restart your client if it started without System 1.
 - **Cost.** The model download is about 210 MB, stored in
@@ -443,7 +443,7 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   vector cache file: the daemon deletes the old `~/.skillvolution/system1/cache/` when it
   starts. Vectors are not exported: an imported or shared vault gets its own.
 - **In the per-prompt hook.** When enabled, the hook asks a daemon that is already running
-  (it never starts one) and suggests every skill scoring 0.350 or more, each with its
+  (it never starts one) and suggests every skill scoring 0.200 or more, each with its
   score; any failure sends the prompt to the keyword path (see
   [Retrieval and ranking](#retrieval-and-ranking)).
 - **Waits.** Three optional keys in `~/.skillvolution/config.toml` set how long each caller

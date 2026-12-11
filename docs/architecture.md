@@ -153,7 +153,7 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   backfill and scores through `ModelScorer::score`. The vault is deleted afterwards.
 - **MCP.** The server decides once, at start, whether System 1 is enabled (config
   `[system1] enabled` and the binary present). If so, `search_skills` and `search_agents`
-  take a description of up to 2,000 characters and return the items with a calibrated score of 0.350 or
+  take a description of up to 2,000 characters and return the items with a calibrated score of 0.200 or
   more (each item scored as the better of its description-and-tags text and its body text) with `engine: "system1"`; otherwise they use the lexical ranking below with
   `engine: "lexical"`. Both wait on the daemon at most `search_wait_ms`.
 - **Similarity.** `compare_candidate`, `publish_skill` and `publish_agent` (and the resemblance
@@ -174,7 +174,7 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
 - **Hook.** `hook prompt` calls `suggest::system1_skills` first when System 1 is enabled: it
   connects without ever spawning the daemon, requires a ready model, sends the prompt (cut
   to 8 chunks of 512 tokens, 16,384 characters) with the ids and versions of the skills
-  visible to the project, and takes every skill scoring 0.350 or more, with its score, no
+  visible to the project, and takes every skill scoring 0.200 or more, with its score, no
   count cap, minus those the net-failure and net-not-applicable filters exclude. Any
   failure, a `NotReady`, or a wait longer than `hook_score_wait_ms` returns to the lexical
   path at once, never retrying. The daemon wait is at most `hello_wait_ms +
@@ -277,7 +277,7 @@ the session start alone rarely surfaces the right skill. The hook reads the payl
 field and runs, in `hook/suggest.rs`:
 
 0. **System 1** — when enabled (see [System 1](#system-1)), the hook first asks the running
-   daemon; every skill at 0.350 or more is the result, with its score, then jump to step 7.
+   daemon; every skill at 0.200 or more is the result, with its score, then jump to step 7.
    Not installed, disabled, not running, not ready, a failed or late answer: steps 1 to 6.
 1. **Keywords** — split on non-alphanumerics, lowercase and fold Latin diacritics (the
    same folding FTS5's `remove_diacritics 2` does), then drop tokens shorter than 3

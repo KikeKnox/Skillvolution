@@ -279,7 +279,7 @@ skillvolution hook prompt [--client CLIENT] [--project KEY]
 Prompt-time retrieval. Reads the client's prompt-submit payload on stdin and uses its
 `prompt` string (a payload without one prints nothing; invalid JSON is
 reported on stderr). With System 1 enabled it first asks the daemon, only if one is
-already running (the hook never starts it): every skill scoring 0.350 or more is
+already running (the hook never starts it): every skill scoring 0.200 or more is
 suggested with its score, no count cap. If System 1 is disabled, not running or not
 ready, fails, or does not answer within `hook_score_wait_ms` (and `hello_wait_ms` to
 connect; see [configuration.md](configuration.md#system-1)), it uses the vault's keywords:

@@ -15,7 +15,7 @@ pub const VAULT_SCHEMA_VERSION: i64 = 11;
 /// texts are never reused.
 pub const TEXT_VERSION: u32 = 2;
 /// The lowest score, as `shown_score` gives it, that counts as a match.
-pub const THRESHOLD: f64 = 0.350;
+pub const THRESHOLD: f64 = 0.200;
 /// The lowest similarity, as `shown_score` gives it, at which a candidate lesson counts as
 /// resembling a vault item (`Request::Similar`). Measured by `skillvolution-eval duplicates`.
 pub const SIMILAR_THRESHOLD: f64 = 0.859;
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn a_score_is_compared_to_the_threshold_as_shown() {
         assert_eq!(shown_score(0.6995), 0.7);
-        assert!(shown_score(0.3496) >= THRESHOLD);
-        assert!(shown_score(0.3494) < THRESHOLD);
+        assert!(shown_score(0.1996) >= THRESHOLD);
+        assert!(shown_score(0.1994) < THRESHOLD);
     }
 }

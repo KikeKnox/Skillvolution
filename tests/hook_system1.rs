@@ -49,8 +49,9 @@ impl Setup {
         Setup { home, db }
     }
 
-    /// A setup whose skills score, for `RUST_PROMPT`, 1.0, 0.75 twice, 0.5 twice, 0.25 and
-    /// 0: each has four words, of which that many are the prompt's. Their vectors are in
+    /// A setup whose skills score, for `RUST_PROMPT`, 1.0, 0.75 twice, 0.5 twice, about 0.19 (just
+    /// under the 0.200 threshold; seven words, one the prompt's) and 0: the others have four words,
+    /// of which that many are the prompt's. Their vectors are in
     /// the vault.
     fn with_seven_skills() -> Setup {
         let setup = Setup::new();
@@ -59,7 +60,7 @@ impl Setup {
         setup.skill("c-three-words", "async runtime tokio cooking");
         setup.skill("d-two-words", "rust async web server");
         setup.skill("e-two-words", "rust tokio pasta bread");
-        setup.skill("f-one-word", "rust cooking pasta oven");
+        setup.skill("f-one-word", "rust cooking pasta oven flour yeast bread");
         setup.skill("g-no-word", "cooking pasta bread oven");
         setup.backfill();
         setup

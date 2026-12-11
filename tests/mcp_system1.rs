@@ -173,14 +173,15 @@ fn ids(page: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// A setup whose skills score 1.0, 0.75, 0.5 and 0.25 for the query `RUST_QUERY`: each has
-/// four words, of which that many are the query's.
+/// A setup whose skills score 1.0, 0.75, 0.5 and about 0.19 (just under the 0.200 threshold) for the
+/// query `RUST_QUERY`: the first three have four words, of which 4, 3 and 2 are the query's; the last
+/// has seven, of which 1 is.
 fn setup_with_four_skills() -> Setup {
     let setup = Setup::new(true);
     setup.skill("full-match", "rust async runtime tokio");
     setup.skill("three-words", "rust async runtime web");
     setup.skill("two-words", "rust async web server");
-    setup.skill("one-word", "rust cooking pasta bread");
+    setup.skill("one-word", "rust cooking pasta bread oven flour yeast");
     setup
 }
 
@@ -252,7 +253,7 @@ fn search_returns_only_items_at_or_above_the_threshold_sorted_with_score_and_eng
     );
     assert_eq!(page["skills"][0]["score"], 1.0);
     assert_eq!(page["skills"][1]["score"], 0.75);
-    // 0.5 clears the 0.350 threshold but would not clear 0.700.
+    // 0.5 clears the 0.200 threshold but would not clear 0.700.
     assert_eq!(page["skills"][2]["score"], 0.5);
     assert_eq!(page["total"], 3);
     assert_eq!(page["has_more"], false);
