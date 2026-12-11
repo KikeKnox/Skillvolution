@@ -37,6 +37,7 @@ fn restore_default_sigpipe() {
 }
 
 /// Whether `command` prints to a pipe and never writes to a socket.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn restores_sigpipe(command: &Command) -> bool {
     matches!(
         command,

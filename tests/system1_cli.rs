@@ -378,6 +378,8 @@ fn doctor_reports_system1_without_starting_the_daemon() {
     let detail = check["detail"].as_str().unwrap();
     assert!(detail.starts_with("enabled"), "{check}");
     assert!(detail.contains("matches this binary"), "{check}");
+    // Doctor never starts the daemon.
+    #[cfg(target_os = "linux")]
     assert!(system1_common::daemons(&home).is_empty());
 
     // A daemon of another version keeps every search lexical: doctor says so.
