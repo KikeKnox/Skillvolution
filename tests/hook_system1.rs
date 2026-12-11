@@ -125,7 +125,9 @@ impl Setup {
         let mut child = self
             .home
             .skillvolution()
-            .args(["--db", self.db.to_str().unwrap(), "hook", "prompt"])
+            .arg("--db")
+            .arg(&self.db)
+            .args(["hook", "prompt"])
             .args(["--client", "codex", "--project", "proj"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -375,6 +377,23 @@ fn not_running_hung_not_ready_slow_and_not_ready_scores_fall_back_to_lexical() {
             }
         });
     }
+}
+
+/// SQLite gives no path that is not UTF-8, and the daemon names a vault by its path.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vault_at_a_non_utf8_path_falls_back_to_lexical() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut setup = Setup::new();
+    setup.db = setup
+        .home
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"vault-\xff.db"));
+    setup.skill("a-full-match", RUST_PROMPT);
+
+    let (context, _) = setup.hook(RUST_PROMPT);
+    assert!(context.unwrap().contains("a-full-match"));
+    assert_eq!(setup.last_suggest_event().data["engine"], "lexical");
 }
 
 #[test]

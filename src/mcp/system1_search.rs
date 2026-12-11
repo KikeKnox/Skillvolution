@@ -182,7 +182,10 @@ impl Server {
         }
         if self.system1.is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
-            self.system1 = Client::connect_or_spawn(self.vault.path(), left).ok();
+            self.system1 = self
+                .vault
+                .path()
+                .and_then(|vault| Client::connect_or_spawn(vault, left).ok());
         }
         let Some(client) = self.system1.as_mut() else {
             return false;

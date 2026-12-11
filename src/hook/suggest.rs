@@ -376,7 +376,7 @@ fn suggest(
     // As the MCP search, a blank text is not System 1's to score.
     if let Some(waits) = system1
         && !prompt.trim().is_empty()
-        && let Some(skills) = system1_skills(vault, project, prompt, waits)?
+        && let Some(skills) = system1_skills(vault, project, prompt, waits)
     {
         return suggestion(skills, true, "system1");
     }
@@ -388,28 +388,26 @@ fn suggest(
 }
 
 /// The skills System 1 scores at or above `THRESHOLD` for `prompt`, best first, with their
-/// shown score, except those `reported_unfit`; `None` when no daemon is running, its model
-/// is not loaded, or it does not score within `waits`. A prompt runs one score and waits for
-/// nothing more: the hook never starts the daemon and never asks twice, so it waits on the
-/// daemon at most `waits.hello + waits.hook_score` (the vault listing and the lexical
-/// fallback come on top).
+/// shown score, except those `reported_unfit`; `None`, for the lexical path, on any failure:
+/// no daemon is running, its model is not loaded, it does not score within `waits`, or the
+/// vault cannot be named or listed. A prompt runs one score and waits for nothing more: the
+/// hook never starts the daemon and never asks twice, so it waits on the daemon at most
+/// `waits.hello + waits.hook_score` (the vault listing and the lexical fallback come on top).
 fn system1_skills(
     vault: &Vault,
     project: Option<&str>,
     prompt: &str,
     waits: &Waits,
-) -> Result<Option<Vec<SkillMetadata>>> {
-    let Ok(mut client) = Client::connect(vault.path(), waits.hello) else {
-        return Ok(None);
-    };
+) -> Option<Vec<SkillMetadata>> {
+    let mut client = Client::connect(vault.path()?, waits.hello).ok()?;
     if !client.ready() {
-        return Ok(None);
+        return None;
     }
     let prompt = prompt
         .char_indices()
         .nth(PROMPT_CAP_CHARS)
         .map_or(prompt, |(end, _)| &prompt[..end]);
-    let visible = score::visible_skills(vault, project, prompt)?;
+    let visible = score::visible_skills(vault, project, prompt).ok()?;
     let scored = client.score(
         prompt,
         &score::items(&visible),
@@ -417,7 +415,7 @@ fn system1_skills(
         waits.hook_score,
     );
     let Ok(Scored::Scores(scores)) = scored else {
-        return Ok(None);
+        return None;
     };
     let mut by_id: HashMap<String, SkillMetadata> = visible
         .into_iter()
@@ -432,7 +430,7 @@ fn system1_skills(
         })
         .filter(|skill| !reported_unfit(skill))
         .collect();
-    Ok(Some(skills))
+    Some(skills)
 }
 
 /// The hook's answer for `skills`, ranked by `engine`: a context naming them, with System 1's

@@ -174,7 +174,7 @@ struct Server {
 pub fn serve(vault: Vault, context: ServerContext) -> Result<()> {
     let system1_at_start = system1::is_enabled();
     let system1 = if system1_at_start {
-        system1_search::connect(vault.path())
+        vault.path().and_then(system1_search::connect)
     } else {
         None
     };

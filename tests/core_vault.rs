@@ -2232,7 +2232,19 @@ fn the_vault_reports_the_path_it_opened() {
     let (dir, vault) = open();
     // Resolved: SQLite follows symbolic links, as macOS's /var to /private/var.
     assert_eq!(
-        vault.path().canonicalize().unwrap(),
+        vault.path().unwrap().canonicalize().unwrap(),
         dir.path().join("skills.db").canonicalize().unwrap()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vault_at_a_non_utf8_path_reports_none() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"skills-\xff.db"));
+    let vault = Vault::open(&path).unwrap();
+    assert_eq!(vault.path(), None);
 }

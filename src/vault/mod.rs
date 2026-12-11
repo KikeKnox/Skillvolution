@@ -55,9 +55,10 @@ pub struct Vault {
 }
 
 impl Vault {
-    /// The database file this vault opened.
-    pub fn path(&self) -> &Path {
-        self.conn.path().map(Path::new).expect("a vault is a file")
+    /// The database file this vault opened, as SQLite resolved it; `None` when SQLite cannot
+    /// give it as UTF-8.
+    pub fn path(&self) -> Option<&Path> {
+        self.conn.path().map(Path::new)
     }
 
     pub fn open(path: &Path) -> Result<Self> {

@@ -67,13 +67,9 @@ impl Setup {
                 "SKILLVOLUTION_SYSTEM1_FAKE_READY_MS",
                 loading.as_millis().to_string(),
             )
-            .args([
-                "--db",
-                self.db.to_str().unwrap(),
-                "serve",
-                "--project",
-                "proj",
-            ])
+            .arg("--db")
+            .arg(&self.db)
+            .args(["serve", "--project", "proj"])
             .current_dir(self.home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -261,6 +257,24 @@ fn the_search_event_omits_the_query_when_system1_answered() {
         search[0].data,
         json!({"engine": "system1", "total": 3, "ids": ["full-match", "three-words", "two-words"]})
     );
+}
+
+/// SQLite gives no path that is not UTF-8, and the daemon names a vault by its path.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vault_at_a_non_utf8_path_is_searched_lexically() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut setup = Setup::new(true);
+    setup.db = setup
+        .home
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"vault-\xff.db"));
+    setup.skill("full-match", RUST_QUERY);
+    let mut mcp = setup.serve();
+
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "lexical");
+    assert_eq!(ids(&page, "skills"), ["full-match"]);
 }
 
 #[test]
