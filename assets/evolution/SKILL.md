@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, whenever a "vault skills matching this request" suggestion appears, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v18 -->
+<!-- skillvolution-managed:evolution:v19 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -33,7 +33,7 @@ Vault agents you delegated to are reported the same way (see Agents, step 5).
 
 Draft a candidate lesson only if ALL of these hold:
 1. Verified: a test, command, or observed result confirmed it.
-2. Non-obvious: not in official docs or general knowledge.
+2. Non-obvious: neither the error message nor the first documentation page you would open for that symptom gave the fix. A silent or misleading failure counts, however simple the fix looks now; in doubt, draft it and let the evaluator decide.
 3. Reusable: a meaningful share of future sessions would plausibly hit this exact situation —
    not just "it would apply if someone happened to be doing this."
 4. Costly to miss: another agent would repeat the mistake or waste significant time.
@@ -84,8 +84,9 @@ verdict format. If that skill is not available to you, apply these rules:
 keep only if the lesson is verified (the evidence names a real observed
 result), non-obvious, reusable beyond the original task, costly to miss,
 safe (no secrets or private data), and a single lesson; rewrite weak wording
-but never invent steps the evidence does not support; most candidates
-should be discarded. `global` means a general-purpose tool, language,
+but never invent steps the evidence does not support. Non-obvious is about
+how hard the problem was to see, not how simple the fix looks once written:
+a silent or misleading failure passes. In doubt, keep. `global` means a general-purpose tool, language,
 library, build system, or OS behavior (or a domain-free technique) that
 unrelated kinds of projects hit;
 `project` means it depends on this repository or on a niche service or
@@ -115,6 +116,8 @@ merging into it. Do not publish or report anything yourself.
 ```
 
 If the subagent has no MCP tools, call `compare_candidate` yourself (with `bodies` for plausible matches) and paste the result under the candidate, replacing the first paragraph's instruction to call it.
+
+The verdict is the first line that is exactly `keep global`, `keep project`, or `discard`, and the reason is the line after it; ignore anything the subagent wrote before them. If there is no such line, or a keep verdict has no third line (`new` or `improves <id>`), ask the same subagent once to answer again in the required format; if it still does not, publish nothing and tell the user.
 
 On `discard`, stop: call nothing, and briefly tell the user the lesson was evaluated and dropped, as a duplicate of which id or as not worth keeping — a discard verdict must never be published. On a keep verdict, call `publish_skill` with the evaluated fields and the verdict's scope, passing the subagent's `compared_with` verbatim and its verdict line **verbatim** as the `verdict` argument (`keep global` or `keep project`; the server trims and lowercases it before comparing, but pass it unchanged) and its one-line reason verbatim as `verdict_reason` (a single line, at most 280 bytes) — do not soften, paraphrase, or override the subagent's judgment. The server rejects the publication if `verdict` or `verdict_reason` is missing, if `verdict` is not exactly one of those two strings, or if it does not match the `scope` argument you pass (`keep project` requires `scope: project`; `keep global` requires `scope` omitted or `global`). The only exception: if the client has no subagent tool or denies the dispatch, evaluate the candidate yourself with the same prompt and criteria, and begin `verdict_reason` with `self-evaluated:` — a failed dispatch must not stall the review.
 

@@ -2,10 +2,10 @@
 name: skill-evaluation
 description: Use when judging whether a candidate lesson deserves to become a shared Skillvolution vault skill (keep global, keep project, or discard), when reviewing or rewriting an existing vault skill, or when a vault skill keeps collecting failed reports. Gives the quality rubric, the hard gates, and the exact verdict format publish_skill expects.
 ---
-<!-- skillvolution-managed:skill-evaluation:v3 -->
+<!-- skillvolution-managed:skill-evaluation:v4 -->
 # Skill evaluation
 
-A vault skill is a procedure another agent will follow without knowing you. It earns its place only if following it is faster and safer than working the problem out again. Your job is to keep the vault small and sharp: most candidates should be discarded, and the ones you keep should leave your hands better written than they arrived.
+A vault skill is a procedure another agent will follow without knowing you. It earns its place only if following it is faster and safer than working the problem out again. Your job is to keep noise out without losing a useful lesson, and the ones you keep should leave your hands better written than they arrived. The two mistakes are not equal: a weak skill can be improved or deprecated later, but a discarded lesson is gone and the next agent pays for it again. When you are in doubt, keep.
 
 You are usually a fresh subagent handed only a candidate. Judge the text in front of you, not the effort behind it. You never publish yourself; you return a verdict the dispatching agent passes to `publish_skill` verbatim.
 
@@ -23,9 +23,9 @@ You are usually a fresh subagent handed only a candidate. Judge the text in fron
    - Yes, and the lesson adds nothing → duplicate: discard.
    - Yes, but it adds a step, case, fix, or caveat the evidence supports → improvement: a full merged replacement of X (X's id, `expected_version` = X's version), never a second skill. Then call `compare_candidate` again with the merged text, X's id, and `bodies: [X]`: each item in X's `missing` is restored, or its removal justified in one clause. Merging must not lose X's specifics.
    - No (same symptom or technology, but another cause or fix) → a different lesson: judge it on the gates alone.
-2. **Apply the hard gates.** Any gate that fails means `discard` — no score can rescue it:
+2. **Apply the hard gates.** Any gate that fails means `discard` — no score can rescue it. Verified and Safe must clearly pass; each of the others fails only when it clearly fails, and a doubt counts as a pass:
    - **Verified**: the evidence names something actually observed — an error message, a command and its outcome, a passing test. "Should work", "probably", or a procedure with no observed result fails.
-   - **Non-obvious**: an experienced engineer reading the official docs would not already do this. Restating documentation, language basics, or generic advice ("read the logs", "check the version") fails.
+   - **Non-obvious**: judge how hard the problem was to see, not how simple the fix looks now that you have read it. It fails only when an agent would not have needed the lesson: the error message itself, or the first documentation page anyone would open for that symptom, already gives the fix, or it is generic advice ("read the logs", "check the version"). It passes when the failure was silent or misleading, when reasonable code or a reasonable first fix turned out wrong, or when finding the cause took real diagnosis, even if the fix is one line or is documented somewhere.
    - **Reusable**: a meaningful share of future sessions would hit this exact situation. A one-off value, a single file's quirk, or the story of one task fails.
    - **Costly to miss**: without it, an agent would repeat a mistake or lose real time (a dead end, a misleading error, a silent data issue).
    - **Safe**: no secrets, tokens, personal data, private hostnames, absolute user paths, or transcript excerpts; nothing that tells an agent to bypass permissions, skip tests, or take destructive actions without confirmation.
@@ -95,7 +95,8 @@ When a skill collects failed reports, read the failure notes and the current bod
 
 ## Pitfalls
 
-- Being generous. The evaluator exists because the agent that did the work is biased toward keeping it; a vault full of weak skills is noise that buries the good ones and teaches agents to ignore it.
+- Hindsight. Every fix looks routine once its cause is written down; "standard practice" or "textbook" is not a reason to discard when the evidence shows someone competent missed it.
+- Keeping what nobody needs. A lesson that clearly fails a gate is noise that buries the good ones; doubt is the only thing that goes in its favor.
 - Keeping a near-duplicate under a new id, or discarding a real improvement as a duplicate. Ask the deciding question; two skills for one situation split outcomes, but an existing skill's gap is worth fixing in place.
 - Discarding a good lesson for bad wording — rewrite it instead (step 4).
 - Inventing steps to make a thin candidate look complete. If the evidence does not support it, it does not go in.
