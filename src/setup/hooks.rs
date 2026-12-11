@@ -199,6 +199,7 @@ fn append_group(
     event: &str,
     matcher: Option<&str>,
     command: String,
+    timeout: u64,
     slot: Option<&mut usize>,
 ) -> Result<()> {
     let groups = hooks
@@ -206,7 +207,7 @@ fn append_group(
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .with_context(|| format!("hooks.{event} must be an array"))?;
-    let mut group = json!({"hooks": [{"type": "command", "command": command, "timeout": 10}]});
+    let mut group = json!({"hooks": [{"type": "command", "command": command, "timeout": timeout}]});
     if let Some(matcher) = matcher {
         group["matcher"] = json!(matcher);
     }
@@ -226,6 +227,19 @@ fn append_group(
 /// under an event it no longer uses doesn't linger; an event that stripping leaves
 /// empty is removed.
 pub fn merge(config: &mut Value, entries: &[(&str, Option<String>, String)]) -> Result<()> {
+    merge_with_timeout(config, entries, HOOK_TIMEOUT)
+}
+
+/// The `timeout` written for each hook: 10, in the seconds Claude Code, Codex, Cursor and
+/// Devin count.
+const HOOK_TIMEOUT: u64 = 10;
+
+/// `merge` with another `timeout` value, for a client that counts it in other units.
+pub fn merge_with_timeout(
+    config: &mut Value,
+    entries: &[(&str, Option<String>, String)],
+    timeout: u64,
+) -> Result<()> {
     let hooks = config
         .as_object_mut()
         .context("config must be an object")?
@@ -233,12 +247,13 @@ pub fn merge(config: &mut Value, entries: &[(&str, Option<String>, String)]) -> 
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .context("hooks must be an object")?;
-    merge_entries(hooks, entries)
+    merge_entries(hooks, entries, timeout)
 }
 
 fn merge_entries(
     hooks: &mut Map<String, Value>,
     entries: &[(&str, Option<String>, String)],
+    timeout: u64,
 ) -> Result<()> {
     let (mut slots, emptied) = strip_owned_from_all(hooks)?;
     for (event, matcher, command) in entries {
@@ -247,6 +262,7 @@ fn merge_entries(
             event,
             matcher.as_deref(),
             command.clone(),
+            timeout,
             slots.get_mut(*event),
         )?;
     }

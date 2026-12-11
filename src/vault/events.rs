@@ -2,14 +2,13 @@
 //! and where hooks or the MCP server failed. Nothing here is ever sent anywhere, and
 //! nothing stored may be prompt text, file contents, or an absolute path.
 
-use super::{Vault, validate_no_secrets};
+use super::Vault;
 use crate::clients::ClientKind;
 use anyhow::Result;
 use rusqlite::params;
 use serde_json::{Value, json};
 
 /// Longest search query kept, in characters.
-const MAX_QUERY_CHARS: usize = 120;
 /// Longest event subject kept, in characters: an id, or the agent name a client reports
 /// (stored permanently in the usage totals, so bounded).
 pub(super) const MAX_SUBJECT_CHARS: usize = 64;
@@ -174,17 +173,6 @@ pub fn scrub_text(text: &str, max_chars: usize) -> String {
     joined.chars().take(max_chars).collect()
 }
 
-/// A search query as stored in an event: scrubbed and trimmed, or `None` when it is
-/// empty or the credential detector flags it (the query is then dropped entirely).
-pub fn search_query_for_event(query: &str) -> Option<String> {
-    if validate_no_secrets("query", query).is_err() {
-        return None;
-    }
-    let query = scrub_text(query, MAX_QUERY_CHARS);
-    // Trimming can cut a credential in half; check what is actually stored too.
-    (!query.is_empty() && validate_no_secrets("query", &query).is_ok()).then_some(query)
-}
-
 /// A coarse class for an error, for `mcp_error` and `hook_error` events: never its
 /// message, which can quote user input.
 pub fn error_class(error: &anyhow::Error) -> &'static str {
@@ -253,23 +241,6 @@ mod tests {
         assert_eq!(
             scrub_text("std::fs::read at 12:30 mode=fast", 200),
             "std::fs::read at 12:30 mode=fast"
-        );
-    }
-
-    #[test]
-    fn a_query_with_a_credential_is_dropped() {
-        assert_eq!(
-            search_query_for_event("sqlite busy timeout").as_deref(),
-            Some("sqlite busy timeout")
-        );
-        assert_eq!(
-            search_query_for_event("deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
-            None
-        );
-        assert_eq!(search_query_for_event("   "), None);
-        assert_eq!(
-            search_query_for_event(&"a ".repeat(500)).map(|q| q.chars().count()),
-            Some(MAX_QUERY_CHARS)
         );
     }
 

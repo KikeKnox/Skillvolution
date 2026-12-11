@@ -59,8 +59,6 @@ pub struct UsageReport {
     pub since: String,
     /// Events recorded in the window.
     pub events: i64,
-    /// Most frequent search queries that returned nothing.
-    pub searches_without_results: Vec<Count>,
     /// Total searches in the window, and how many of them returned nothing.
     pub searches: i64,
     pub searches_empty: i64,
@@ -141,14 +139,6 @@ impl Vault {
             [at],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let searches_without_results = counts(
-            conn,
-            "SELECT json_extract(data, '$.query'), COUNT(*) AS n FROM events
-             WHERE kind = 'search' AND at >= ?1 AND json_extract(data, '$.total') = 0
-               AND json_extract(data, '$.query') IS NOT NULL
-             GROUP BY 1 ORDER BY n DESC, 1 LIMIT ?2",
-            &[at, &TOP],
-        )?;
         let loaded_without_report = {
             let mut statement = conn.prepare(&format!(
                 "SELECT l.id, l.version, COUNT(*) AS unreported,
@@ -208,7 +198,6 @@ impl Vault {
         Ok(UsageReport {
             since: cutoff,
             events,
-            searches_without_results,
             searches,
             searches_empty,
             loaded_without_report,
@@ -264,11 +253,6 @@ impl UsageReport {
             out,
             "\nSearches: {}, without results: {}",
             self.searches, self.searches_empty
-        );
-        section(
-            &mut out,
-            "Top queries without results",
-            &self.searches_without_results,
         );
         if !self.loaded_without_report.is_empty() {
             let _ = writeln!(out, "\nSkills loaded without report:");

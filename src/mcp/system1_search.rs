@@ -8,7 +8,7 @@ use crate::hook;
 use crate::mcp_agents;
 use crate::system1::score::{self, LEXICAL_QUERY_BYTES, cut};
 use crate::system1::{self, ANSWER_TIME, Client, POLL, Scored};
-use crate::vault::{Event, SkillMetadata, search_query_for_event};
+use crate::vault::{Event, SkillMetadata};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use skillvolution_system1::protocol::{ItemRef, Kind};
@@ -152,18 +152,8 @@ impl Server {
             self.vault.search(query, project, args.limit, args.offset)?
         };
         let ids: Vec<&str> = page.skills.iter().map(|skill| skill.id.as_str()).collect();
-        // A server started with System 1 asked for a description of the user's work: never
-        // stored, whichever engine answered.
-        let data = if self.system1_at_start {
-            json!({"total": page.total, "ids": ids, "engine": "lexical"})
-        } else {
-            json!({
-                "query": search_query_for_event(query),
-                "total": page.total,
-                "ids": ids,
-                "engine": "lexical",
-            })
-        };
+        // Never the query: it is a description of the user's work.
+        let data = json!({"total": page.total, "ids": ids, "engine": "lexical"});
         self.log(Event::new("search").data(data));
         let mut value = serde_json::to_value(page)?;
         value["engine"] = json!("lexical");
@@ -209,23 +199,30 @@ impl Server {
         kind: Kind,
         deadline: Instant,
     ) -> Option<Vec<(String, f64)>> {
-        let scores = ask_scores(&mut self.system1, deadline, |client, left| {
-            client.score(query, items, kind, left)
-        })?;
+        let scores = ask_scores(
+            &mut self.system1,
+            self.vault.path(),
+            deadline,
+            |client, left| client.score(query, items, kind, left),
+        )?;
         Some(score::matches(scores))
     }
 }
 
 /// The scores `ask` gets from the daemon on the connection in `slot`, asking again while it
 /// is still filling the vectors; `None` when it cannot answer by `deadline`. A connection that
-/// breaks is dropped from `slot`.
+/// breaks (the daemon died since the connection was made) is replaced once, when time is
+/// left, by a new one to `vault` (starting the daemon if needed), and the same request is
+/// asked again; if that fails too the slot is emptied.
 pub(super) fn ask_scores(
     slot: &mut Option<Client>,
+    vault: Option<&Path>,
     deadline: Instant,
     mut ask: impl FnMut(&mut Client, Duration) -> Result<Scored>,
 ) -> Option<Vec<(String, f32)>> {
-    let client = slot.as_mut()?;
+    let mut reconnected = false;
     loop {
+        let client = slot.as_mut()?;
         let left = deadline.saturating_duration_since(Instant::now());
         match ask(client, left) {
             Ok(Scored::Scores(scores)) => return Some(scores),
@@ -238,7 +235,12 @@ pub(super) fn ask_scores(
             Ok(Scored::NotReady | Scored::Refused) => return None,
             Err(_) => {
                 *slot = None;
-                return None;
+                let left = deadline.saturating_duration_since(Instant::now());
+                if reconnected || left <= ANSWER_TIME {
+                    return None;
+                }
+                reconnected = true;
+                *slot = Client::connect_or_spawn(vault?, left).ok();
             }
         }
     }

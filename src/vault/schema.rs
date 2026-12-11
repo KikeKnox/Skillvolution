@@ -372,7 +372,11 @@ const MIGRATIONS: &[&str] = &[
         vector BLOB NOT NULL,
         PRIMARY KEY (id, version, slot, model, text_version),
         FOREIGN KEY (id, version) REFERENCES revisions(id, version) ON DELETE CASCADE
-    );",
+    );
+    -- Search events no longer hold the query (v0.7.x stored a scrubbed one); `migrate` turns
+    -- on secure_delete so the removed text is overwritten, not left in free pages.
+    UPDATE events SET data = json_remove(data, '$.query')
+        WHERE json_valid(data) AND json_type(data, '$.query') IS NOT NULL;",
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64 + 1;
 /// `PRAGMA application_id` of a Skillvolution vault ("SKV1"), so another
@@ -402,7 +406,11 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
     // is switched off around the migration transaction; foreign_key_check
     // verifies the result before commit.
     conn.pragma_update(None, "foreign_keys", false)?;
+    // A step that removes stored text (v11's queries) must not leave it in free pages.
+    let secure_delete: i64 = conn.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
+    conn.pragma_update(None, "secure_delete", true)?;
     let migrated = migrate_locked(conn);
+    conn.pragma_update(None, "secure_delete", secure_delete)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrated
 }

@@ -155,5 +155,8 @@ fn merge_hooks(settings: &mut Value, bin: &Path, db: &Path, key: Option<&str>) -
             hooks::hook_cmd(bin, db, "session-end", "")?,
         ),
     ];
-    hooks::merge(settings, &entries)
+    // Gemini CLI counts a hook's `timeout` in milliseconds (docs/hooks/reference.md in
+    // google-gemini/gemini-cli: "Execution timeout in milliseconds (default: 60000)"), the
+    // others in seconds: 10 would give each hook 10 ms.
+    hooks::merge_with_timeout(settings, &entries, 10_000)
 }

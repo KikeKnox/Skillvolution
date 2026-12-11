@@ -199,11 +199,10 @@ skillvolution telemetry history [ID] [--json]
 
 Reads the local usage events (nothing is sent anywhere). `--since` takes `YYYY-MM-DD` or a
 number of days such as `7d`; `summary` defaults to `30d`, `events` to no window and
-`--limit 100`, newest first. `summary` covers all projects: searches without results (top
-queries), skills loaded without a report (same rule as `outcomes --unreported`, within the
+`--limit 100`, newest first. `summary` covers all projects: search counts, skills loaded without a report (same rule as `outcomes --unreported`, within the
 window), sessions, loads and delegations by client, delegations by agent and model, and
 errors by tool or hook and class. `summary --json` is one object: `since`, `events`,
-`searches`, `searches_empty`, `searches_without_results[{name,count}]`,
+`searches`, `searches_empty`,
 `loaded_without_report[{id,version,unreported,loaded}]`, `usage{sessions_by_client,
 loads_by_client, delegations_by_agent, delegations_by_model, delegations_by_client}`
 (each `[{name,count}]`), `errors[{kind,source,class,count}]`; lists keep their top 10.
@@ -851,7 +850,7 @@ and returns `capabilities.tools` plus `instructions` for the agent. `ping` retur
 | `get_skill` | Loads a skill's body plus a `next` reminder to report the outcome; the load is recorded |
 | `report_skill_outcome` | Records `helped`, `failed` (naming the wrong step), or `not_applicable` for the loaded version |
 | `publish_skill` | Publishes a new skill or version after a `keep global` / `keep project` verdict |
-| `usage_report` | Read-only summary of local usage telemetry (searches without results, loads without report, usage by client/agent/model, errors) |
+| `usage_report` | Read-only summary of local usage telemetry (search counts, loads without report, usage by client/agent/model, errors) |
 | `search_agents` | Lists the vault's subagents visible from the project with tier, where each is installed and whether it is outdated; never the prompt |
 | `install_agent` | Writes an agent's subagent file for the calling client (as `agents add`), kept out of git via `.git/info/exclude`; says how to delegate and whether a restart is needed |
 | `list_models` | The enabled models of a tier for the calling client, and how to pass each per delegation call (or that the client can't) |
@@ -1014,7 +1013,7 @@ asks for a restart if OpenCode is 1.x (`restart_needed: true`), and each `per_ca
 | `verdict` | string | required; exactly `keep global` or `keep project`, compared trimmed and lowercased, and must match `scope` — `discard` is refused outright |
 | `verdict_reason` | string | required; single line, ≤ 280 bytes |
 | `replaces_proven` | boolean | required to be `true` when the base version has more `helped` than `failed` reports |
-| `compared_with` | string[] | the ids the evaluator compared the candidate with (see `compare_candidate`); a new id is refused unless its best match is listed |
+| `compared_with` | string[] | the ids the evaluator compared the candidate with (see `compare_candidate`); a new id is refused unless its best match, as System 1 finds it, is listed (not enforced when System 1 is off or fails) |
 
 Publishes immediately and returns the new revision summary plus a `next` hint. On
 success the revision's `review_note` stores `"<verdict>: <verdict_reason>"`. Notable
@@ -1029,7 +1028,7 @@ rejections (all returned as `isError` tool results):
   choose a different id`);
 - a stale base (`stale base: expected N, current published version is M`) — `get_skill`
   the new version, merge, and re-evaluate;
-- a new id whose best match in the vault is not in `compared_with` (`this skill resembles the existing skill X, which is not in compared_with: …`) — have the evaluator judge the candidate against X, then publish it as a new version of X or repeat the call with X listed;
+- a new id whose best match in the vault, by System 1, is not in `compared_with` (`this skill resembles the existing skill X, which is not in compared_with: …`) — call `compare_candidate`, have the evaluator judge the candidate against X, then repeat the call with every compared id listed; never enforced when System 1 is off or fails;
 - replacing a proven version without `replaces_proven: true` — merge the base's content
   rather than rewriting it, or publish under a new id.
 

@@ -118,7 +118,7 @@ fn mcp_calls_record_search_load_outcome_and_publish_events() {
     assert_eq!(results, [false, false, false, false, true]);
 
     let search = only(events(&db, Some("search")));
-    assert_eq!(search.data["query"], "sqlite locked");
+    assert!(search.data.get("query").is_none(), "{}", search.data);
     assert_eq!(search.data["total"], 1);
     assert_eq!(search.data["ids"], json!(["sqlite-busy-timeout"]));
     assert_eq!(search.project.as_deref(), Some("proj"));
@@ -143,7 +143,7 @@ fn mcp_calls_record_search_load_outcome_and_publish_events() {
 }
 
 #[test]
-fn a_search_query_with_a_credential_is_not_stored() {
+fn a_search_query_is_never_stored() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_with_skill(dir.path());
     mcp(
@@ -154,7 +154,7 @@ fn a_search_query_with_a_credential_is_not_stored() {
         )],
     );
     let search = only(events(&db, Some("search")));
-    assert_eq!(search.data["query"], Value::Null);
+    assert!(search.data.get("query").is_none(), "{}", search.data);
     assert!(!format!("{search:?}").contains("ghp_"));
 }
 
@@ -192,7 +192,7 @@ fn cli_search_publish_and_rejection_record_events() {
             .success()
     );
     let search = only(events(&db, Some("search")));
-    assert_eq!(search.data["query"], "sqlite");
+    assert!(search.data.get("query").is_none(), "{}", search.data);
     assert_eq!(search.project.as_deref(), Some("proj"));
 
     let good = dir.path().join("good/SKILL.md");
@@ -626,4 +626,48 @@ fn opencode_plugin_hooks_record_delegations_reminders_and_suggestions_as_opencod
     let error = only(events(&db, Some("hook_error")));
     assert_eq!(error.client.as_deref(), Some("opencode"));
     assert_eq!(error.data["hook"], "delegation");
+}
+
+/// Schema 11 was unreleased while an earlier build stored a scrubbed query in search events:
+/// the migration to it removes the query and leaves the rest of the event alone.
+#[test]
+fn migrating_to_schema_11_strips_stored_queries_from_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("vault.db");
+    skillvolution::vault::Vault::open(&db).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        r#"DROP TABLE vectors;
+           INSERT INTO events (at, kind, data) VALUES
+             ('2099-01-01T00:00:00Z', 'search', '{"query":"kubernetes-zq7-marker","total":0,"ids":[]}'),
+             ('2099-01-01T00:00:00Z', 'search', '{"query":null,"total":1,"ids":["a"]}'),
+             ('2099-01-01T00:00:00Z', 'load', '{"x":1}');"#,
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 10).unwrap();
+    drop(conn);
+
+    skillvolution::vault::Vault::open(&db).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let data: Vec<String> = conn
+        .prepare("SELECT data FROM events ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        data,
+        [
+            r#"{"total":0,"ids":[]}"#,
+            r#"{"total":1,"ids":["a"]}"#,
+            r#"{"x":1}"#
+        ]
+    );
+    // Not left behind in free space either, once the WAL is folded into the file.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(conn);
+    let bytes = std::fs::read(&db).unwrap();
+    assert!(!bytes.windows(17).any(|w| w == b"kubernetes-zq7-ma"));
 }

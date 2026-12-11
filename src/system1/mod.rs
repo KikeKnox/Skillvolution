@@ -46,6 +46,9 @@ pub struct Waits {
     pub hook_score: Duration,
     /// For the MCP search, connecting and scoring.
     pub search: Duration,
+    /// For `compare_candidate` and the publish check, which may wait for a cold daemon to
+    /// load its model: a wrong lexical answer there publishes duplicates.
+    pub compare: Duration,
 }
 
 /// Where `install` puts the daemon binary: `~/.skillvolution/system1/bin/`.
@@ -97,6 +100,7 @@ fn waits_in(doc: &DocumentMut, path: &Path) -> Result<Waits> {
         // 2148 ms, times 1.5, rounded up to 50 ms (docs/plans/2026-12-10-system1-hook-results.md).
         hook_score: wait("hook_score_wait_ms", 3250)?,
         search: wait("search_wait_ms", 2000)?,
+        compare: wait("compare_wait_ms", 30_000)?,
     })
 }
 
@@ -153,7 +157,8 @@ pub fn status(vault: &Path) -> Result<()> {
             // The daemon is ready only once its model passed verification.
             println!("model verified: {}", yes_no(client.ready()));
         }
-        // For instance a daemon of another version, which the next search replaces.
+        // For instance a daemon of another version: searches stay lexical until `system1 install`
+        // replaces it.
         Err(err) => {
             println!("daemon: running, unusable ({err:#})");
             println!("model verified: unknown");
@@ -483,8 +488,11 @@ fn process_user(pid: u32) -> Result<Vec<u8>> {
 /// this process and the terminal. If another start wins the race, `serve` exits by itself.
 fn spawn_daemon() -> Result<()> {
     let mut command = Command::new(binary_path()?);
+    // Its own directory, so the daemon does not pin the folder of the first project (on
+    // Windows a running process keeps its working directory from being removed).
     command
         .arg("serve")
+        .current_dir(system1_dir()?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

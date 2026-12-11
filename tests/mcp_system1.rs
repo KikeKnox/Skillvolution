@@ -338,7 +338,7 @@ fn the_fallback_event_omits_the_query_when_system1_was_enabled_at_start() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_killed_daemon_falls_back_to_lexical_within_two_seconds_then_restarts() {
+fn a_request_after_the_daemon_was_killed_reconnects_and_still_uses_system1() {
     let setup = setup_with_four_skills();
     let mut mcp = setup.serve();
     assert_eq!(
@@ -362,21 +362,18 @@ fn a_killed_daemon_falls_back_to_lexical_within_two_seconds_then_restarts() {
     // Killed, it could not remove its socket file: the next start must take it over.
     assert!(setup.home.system1_dir().join("system1.sock").exists());
 
-    let started = Instant::now();
+    // The cached ready flag is stale and the first write fails: the request reconnects once,
+    // starting the daemon again, and still answers from System 1.
     let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
-    assert!(started.elapsed() < Duration::from_millis(2500));
-    assert_eq!(page["engine"], "lexical");
+    assert_eq!(page["engine"], "system1");
     assert!(
         page["skills"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|s| s.get("score").is_none())
+            .all(|s| s.get("score").is_some())
     );
-
-    // The next search reconnects, starting the daemon again.
-    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
-    assert_eq!(page["engine"], "system1");
+    assert_eq!(system1_common::daemons(&setup.home).len(), 1);
 }
 
 #[test]
@@ -935,6 +932,50 @@ fn publish_agent_is_checked_like_publish_skill() {
 }
 
 #[test]
+fn without_system1_an_unrelated_new_entry_is_never_refused_for_a_lexical_match() {
+    let setup = Setup::new(false);
+    let mut mcp = setup.serve();
+    mcp.call(
+        "publish_skill",
+        new_skill(
+            "compose-wait",
+            "Use when a compose service is not yet healthy",
+        ),
+    );
+    // "Use when ..." matches every skill lexically; that is no resemblance.
+    let found = mcp.call(
+        "compare_candidate",
+        candidate(
+            "sourdough-rise",
+            "Use when a sourdough starter will not rise",
+        ),
+    );
+    assert_eq!(found["engine"], "lexical");
+    assert_eq!(match_ids(&found), ["compose-wait"]);
+    let published = mcp.call(
+        "publish_skill",
+        new_skill(
+            "sourdough-rise",
+            "Use when a sourdough starter will not rise",
+        ),
+    );
+    assert_eq!(published["version"], 1);
+
+    // Agents: single letters are no longer substrings of every agent text.
+    setup.agent_of("reviewer-one", "reviews rust diffs for races");
+    let found = mcp.call(
+        "compare_candidate",
+        json!({"kind": "agent", "id": "baker", "description": "Use when kneading a sourdough starter",
+               "content": agent_body("kneads dough")}),
+    );
+    assert!(match_ids(&found).is_empty(), "{found}");
+    mcp.call(
+        "publish_agent",
+        new_agent("baker", "Use when kneading a sourdough starter"),
+    );
+}
+
+#[test]
 fn field_errors_still_come_before_the_comparison() {
     let setup = Setup::new(true);
     setup.skill("rust-async", RUST_QUERY);
@@ -1006,4 +1047,31 @@ fn cli_publish_falls_back_to_lexical_and_never_fails_on_it() {
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("tokio-runtime v1"), "{stderr}");
     assert!(!stderr.contains("similarity"), "{stderr}");
+}
+
+/// The daemon outlives the project that started it: it must not pin that folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daemon_runs_in_the_system1_directory() {
+    let setup = setup_with_four_skills();
+    let mut mcp = setup.serve();
+    mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    let daemons = system1_common::daemons(&setup.home);
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+    let cwd = std::fs::read_link(format!("/proc/{}/cwd", daemons[0].0)).unwrap();
+    assert_eq!(
+        cwd.canonicalize().unwrap(),
+        setup.home.system1_dir().canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn compare_waits_for_a_cold_daemon_longer_than_search_does() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    // Loading outlasts `search_wait_ms` (2 s): a search goes lexical, the comparison waits.
+    let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(4_000));
+    let found = mcp.call("compare_candidate", candidate("new-lesson", RUST_QUERY));
+    assert_eq!(found["engine"], "system1", "{found}");
+    assert_eq!(match_ids(&found), ["rust-async"]);
 }

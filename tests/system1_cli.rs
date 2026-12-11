@@ -340,3 +340,59 @@ fn install_over_a_running_daemon_restarts_nothing_until_next_use() {
     let _ = next.kill();
     let _ = next.wait();
 }
+
+#[test]
+fn doctor_reports_system1_without_starting_the_daemon() {
+    let home = Home::new();
+    let db = home.path().join("vault.db");
+    let doctor = |home: &Home| -> Option<serde_json::Value> {
+        let output = home
+            .skillvolution()
+            .arg("--db")
+            .arg(&db)
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["name"] == "system1")
+            .cloned()
+    };
+    // Not installed: nothing to say.
+    assert!(doctor(&home).is_none());
+
+    home.install();
+    let check = doctor(&home).expect("a system1 check once installed");
+    // The fake daemon fetches no model: doctor sees the files missing.
+    assert_eq!(check["status"], "warn", "{check}");
+    assert!(check["detail"].as_str().unwrap().contains("model file"));
+    let model = skillvolution_system1::paths::model_dir(&home.system1_dir().join("models"));
+    std::fs::create_dir_all(&model).unwrap();
+    for name in skillvolution_system1::paths::MODEL_FILES {
+        std::fs::write(model.join(name), "x").unwrap();
+    }
+    let check = doctor(&home).unwrap();
+    let detail = check["detail"].as_str().unwrap();
+    assert!(detail.starts_with("enabled"), "{check}");
+    assert!(detail.contains("matches this binary"), "{check}");
+    assert!(system1_common::daemons(&home).is_empty());
+
+    // A daemon of another version keeps every search lexical: doctor says so.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let binary = home.system1_dir().join("bin/skillvolution-system1");
+        std::fs::write(&binary, "#!/bin/sh\necho skillvolution-system1 0.0.1\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let check = doctor(&home).unwrap();
+        assert_eq!(check["status"], "warn", "{check}");
+        let detail = check["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("0.0.1") && detail.contains("system1 install"),
+            "{check}"
+        );
+    }
+}

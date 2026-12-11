@@ -11,6 +11,7 @@ mod agents;
 mod clients;
 mod database;
 mod repair;
+mod system1;
 
 use crate::clients::Version;
 use crate::setup::{self, Change, ClientKind};
@@ -159,6 +160,7 @@ fn all_checks(db: &Path) -> Result<Vec<Check>> {
             format!("{err:#}; System 1 is off until fixed"),
         ));
     }
+    checks.extend(system1::system1_check());
     checks.extend(agent_checks(db));
     checks.extend(promotion_checks(db));
     Ok(checks)

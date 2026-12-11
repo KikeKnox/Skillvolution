@@ -24,6 +24,7 @@ fn absent_keys_use_the_defaults() {
     let defaults = Waits {
         hello: ms(200),
         hook_score: ms(3250),
+        compare: ms(30000),
         search: ms(2000),
     };
     assert_eq!(
@@ -39,12 +40,13 @@ fn valid_keys_are_read() {
     let home = Home::new();
     let path = write_config(
         &home,
-        "[system1]\nhello_wait_ms = 1\nhook_score_wait_ms = 60000\nsearch_wait_ms = 5000\n",
+        "[system1]\nhello_wait_ms = 1\nhook_score_wait_ms = 60000\nsearch_wait_ms = 5000\ncompare_wait_ms = 60000\n",
     );
     let waits = waits_at(&path).unwrap();
     assert_eq!(waits.hello, ms(1));
     assert_eq!(waits.hook_score, ms(60000));
     assert_eq!(waits.search, ms(5000));
+    assert_eq!(waits.compare, ms(60000));
 }
 
 #[test]

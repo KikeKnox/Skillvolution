@@ -108,6 +108,7 @@ enabled = true
 hello_wait_ms = 200         # optional: connecting to the daemon and asking if its model is loaded
 hook_score_wait_ms = 3250   # optional: the per-prompt hook's one scoring request
 search_wait_ms = 2000       # optional: search_skills / search_agents
+compare_wait_ms = 30000     # optional: compare_candidate and the publish check, which wait for a cold daemon to load its model
 ```
 
 `enabled` turns on the local semantic ranking of `search_skills` and `search_agents`

@@ -454,6 +454,7 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   hello_wait_ms = 200        # connecting and asking whether the model is loaded
   hook_score_wait_ms = 3250  # the hook's one scoring request
   search_wait_ms = 2000      # search_skills / search_agents
+  compare_wait_ms = 30000    # compare_candidate and the publish check wait for a cold daemon
   ```
 
   The defaults are shown. `hook_score_wait_ms` is the slowest scoring measured (a prompt

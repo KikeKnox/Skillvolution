@@ -25,20 +25,38 @@ struct Cli {
 
 /// Rust ignores SIGPIPE, so printing into a closed pipe (`skillvolution list | head -1`)
 /// panics. Restoring the default makes the process end quietly instead, as unix tools do.
-/// Safe for `serve` and hooks too: a vanished client just ends the process, and SQLite
-/// transactions leave the vault consistent. Windows has no SIGPIPE.
+/// Only for the commands that print and end: `serve`, hooks and the commands that talk to
+/// the System 1 daemon must keep getting an error from a write to a dead socket (on macOS
+/// the socket has no SO_NOSIGPIPE, so the default would kill them). Windows has no SIGPIPE.
 #[cfg(unix)]
 fn restore_default_sigpipe() {
-    // SAFETY: called first in main, before any thread exists; `signal` only swaps a handler.
+    // SAFETY: called before any thread exists; `signal` only swaps a handler.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
 
+/// Whether `command` prints to a pipe and never writes to a socket.
+fn restores_sigpipe(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Show { .. }
+            | Command::Outcomes { .. }
+            | Command::Telemetry(_)
+            | Command::Export { .. }
+            | Command::Doctor { .. }
+            | Command::Search { .. }
+            | Command::List { .. }
+            | Command::Get { .. }
+    )
+}
+
 fn main() -> Result<()> {
-    #[cfg(unix)]
-    restore_default_sigpipe();
     let cli = Cli::parse();
+    #[cfg(unix)]
+    if restores_sigpipe(&cli.command) {
+        restore_default_sigpipe();
+    }
     match cli.command {
         Command::Purge { id, version, force } => {
             let mut vault = open(&cli.db)?;
@@ -239,7 +257,6 @@ fn main() -> Result<()> {
                 skillvolution::vault::Event::new("search")
                     .project(project.as_deref())
                     .data(serde_json::json!({
-                        "query": skillvolution::vault::search_query_for_event(&query),
                         "total": page.total,
                         "ids": page.skills.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
                     })),
@@ -404,4 +421,36 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, restores_sigpipe};
+    use clap::Parser;
+
+    fn restores(args: &[&str]) -> bool {
+        let cli = Cli::try_parse_from(std::iter::once("skillvolution").chain(args.iter().copied()))
+            .unwrap();
+        restores_sigpipe(&cli.command)
+    }
+
+    #[test]
+    fn only_commands_that_print_and_end_restore_sigpipe() {
+        for args in [
+            &["list"][..],
+            &["search", "x"],
+            &["get", "a"],
+            &["telemetry", "summary"],
+        ] {
+            assert!(restores(args), "{args:?}");
+        }
+        for args in [
+            &["serve"][..],
+            &["hook", "prompt"],
+            &["system1", "status"],
+            &["publish", "f.md"],
+        ] {
+            assert!(!restores(args), "{args:?}");
+        }
+    }
 }

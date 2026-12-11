@@ -65,7 +65,7 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
     page(vault, scope, hits, limit, offset, "lexical")
 }
 
-/// The agents visible from `project` whose id, description or tier match a word of `query`
+/// The agents visible from `project` whose id, description or tier contain a whole word of `query` (case-insensitive)
 /// (all of them for an empty query), best match first.
 pub fn lexical_matches(
     vault: &Vault,
@@ -88,7 +88,11 @@ pub fn lexical_matches(
             continue;
         };
         let text = format!("{} {} {}", agent.id, agent.description, agent.meta.tier).to_lowercase();
-        let score = terms.iter().filter(|t| text.contains(t.as_str())).count();
+        let words: std::collections::HashSet<&str> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let score = terms.iter().filter(|t| words.contains(t.as_str())).count();
         if terms.is_empty() || score > 0 {
             hits.push((score, agent));
         }

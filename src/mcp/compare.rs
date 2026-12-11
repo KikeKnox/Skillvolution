@@ -162,7 +162,7 @@ fn by_system1(
         known.insert(own.id.clone(), (own.version, own.description.clone()));
     }
     let texts = item_texts(candidate.description, candidate.tags, candidate.content);
-    let Some(scores) = ask_scores(slot, deadline, |client, left| {
+    let Some(scores) = ask_scores(slot, vault.path(), deadline, |client, left| {
         client.similar(&texts, &items, left)
     }) else {
         return Ok(None);
@@ -195,7 +195,7 @@ impl Server {
     pub(super) fn similar_entries(&mut self, candidate: &Candidate) -> Result<Resemblance> {
         let system1 = match system1::waits() {
             Ok(waits) if self.system1_at_start => {
-                let deadline = Instant::now() + waits.search;
+                let deadline = Instant::now() + waits.compare;
                 self.system1_ready(deadline).then_some(deadline)
             }
             _ => None,
@@ -302,36 +302,62 @@ impl Server {
         };
         // The candidate's own id is left to the stale-version check of the publish itself.
         let found = self.similar_entries(&candidate)?;
+        // Only System 1's judgement of resemblance is enforced: the lexical engine matches
+        // unrelated entries (every "Use when ..." description in a small vault).
+        if found.engine != "system1" {
+            return Ok(());
+        }
         let Some(best) = found.matches.iter().find(|m| m.id != args.id) else {
             return Ok(());
         };
         ensure!(
             compared_with.contains(&best.id),
             "this {noun} resembles the existing {noun} {id}, which is not in compared_with: call \
-             compare_candidate, let the evaluator judge the candidate against {id}, then either \
-             publish it as a new version of {id} (expected_version {version}) or repeat this call \
-             with {id} in compared_with",
+             compare_candidate, let the evaluator judge the candidate against {id}, then repeat \
+             this call with {id} listed in compared_with",
             noun = noun(kind),
             id = best.id,
-            version = best.version,
         );
         Ok(())
     }
 }
 
 /// The commands and code of `existing` that `candidate` lacks: every inline code span and
-/// every non-empty line of a fenced block, deduplicated, in order, kept when it is not a
-/// substring of `candidate` (compared with runs of whitespace collapsed).
+/// every non-empty line of a fenced block that looks like a command or code (it has
+/// whitespace or one of `/ . - ( = :`; a bare word such as `ts` or `Err` is noise),
+/// deduplicated, in order, kept when it is not a substring of `candidate`. Compared
+/// case-insensitively, with runs of whitespace collapsed and quotes ignored, so snippets
+/// that differ only in quoting count as one.
 pub(super) fn missing(existing: &str, candidate: &str) -> Vec<String> {
-    let candidate = collapse(candidate);
+    let candidate = comparable(candidate);
+    let mut seen: Vec<String> = Vec::new();
     let mut found: Vec<String> = Vec::new();
     for snippet in snippets(existing) {
         let snippet = collapse(&snippet);
-        if !snippet.is_empty() && !candidate.contains(&snippet) && !found.contains(&snippet) {
+        if !looks_like_code(&snippet) {
+            continue;
+        }
+        let key = comparable(&snippet);
+        if !key.is_empty() && !candidate.contains(&key) && !seen.contains(&key) {
+            seen.push(key);
             found.push(snippet);
         }
     }
     found
+}
+
+fn looks_like_code(snippet: &str) -> bool {
+    snippet
+        .chars()
+        .any(|c| c.is_whitespace() || "/.-(=:".contains(c))
+}
+
+fn comparable(text: &str) -> String {
+    collapse(text)
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\'' | '`'))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn collapse(text: &str) -> String {
@@ -393,6 +419,15 @@ mod tests {
         let existing = "Run `cargo  test` then `cargo fmt`.\n```sh\ncargo build\n\n  cargo test\n```\nAgain `cargo fmt` and ``a ` b``.";
         let candidate = "Use cargo test; also `cargo build` works";
         assert_eq!(missing(existing, candidate), ["cargo fmt", "a ` b"]);
+    }
+
+    #[test]
+    fn bare_words_are_noise_and_comparison_ignores_case_and_quoting() {
+        let existing = "Use `ts`, `eval` and `Err`; run `git commit -m \"x\"` and `git commit -m 'x'` and `Cargo Test`.";
+        assert_eq!(
+            missing(existing, "we only cargo  TEST"),
+            ["git commit -m \"x\""]
+        );
     }
 
     #[test]

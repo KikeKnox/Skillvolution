@@ -168,7 +168,7 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   the comparison is lexical and carries no `similarity`.
 - **Waits.** `[system1]` in `config.toml` may set `hello_wait_ms` (200), `hook_score_wait_ms`
   (3250: the measured worst case, a prompt at the 8 chunk cap, p99 on a Ryzen 7 7435HS,
-  times 1.5) and `search_wait_ms` (2000), integers from 1 to 60000, read by `system1::Waits`.
+  times 1.5) and `search_wait_ms` (2000) and `compare_wait_ms` (30000: `compare_candidate` and the publish check wait for a cold daemon, since a lexical answer there publishes duplicates), integers from 1 to 60000, read by `system1::Waits`.
   An invalid value disables System 1 (the callers go lexical) and `system1 status` and
   `doctor` name the key and file.
 - **Hook.** `hook prompt` calls `suggest::system1_skills` first when System 1 is enabled: it
@@ -471,8 +471,7 @@ The `events` table records, locally, what the vault was used for: `session_start
 `compare`, `mcp_error`, `hook_error`, `agent_install`/`agent_update`/`agent_remove`/`agent_promote`. Each row
 carries the client and its stored version, the project key, the session when the client gives
 one, a subject (a skill or agent id) and a small JSON `data`. Never stored: prompt text,
-transcripts, file contents or absolute paths; queries are truncated and run through the credential
-detector. OpenCode's delegations and fired reminders come from its plugin, through
+transcripts, file contents or absolute paths; search events hold only the result count, the engine and the ids found, never the query. OpenCode's delegations and fired reminders come from its plugin, through
 `hook delegation` and `hook reminder`. Recording never fails the operation that triggered it. The table is never exported and
 nothing is sent anywhere. Every insert also adds to its row in `event_counts` (per day) and
 `event_totals` (all time; see [Schema](#schema)), which are never pruned: lifetime figures do not depend on the 180-day event

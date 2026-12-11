@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub(crate) enum TelemetryCommand {
-    /// Summarize usage: searches without results, skills loaded without a report, usage by
+    /// Summarize usage: skills loaded without a report, usage by
     /// client, agent and model, and errors, over all projects.
     ///
     /// --json prints one object: since (UTC start of the window), events, searches,
-    /// searches_empty, searches_without_results [{name, count}], loaded_without_report
+    /// searches_empty, loaded_without_report
     /// [{id, version, unreported, loaded}], usage {sessions_by_client, loads_by_client,
     /// delegations_by_agent, delegations_by_model, delegations_by_client} (each
     /// [{name, count}]), and errors [{kind, source, class, count}]. Each list keeps its top 10.

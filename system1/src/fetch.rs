@@ -28,8 +28,8 @@ impl ModelPin {
 }
 
 pub const MODEL: ModelPin = ModelPin {
-    repo: "ibm-granite/granite-embedding-97m-multilingual-r2",
-    revision: "d0638e6c9b1f30388df3fd3187951b547c422883",
+    repo: crate::paths::MODEL_REPO,
+    revision: crate::paths::MODEL_REVISION,
     files: &[
         (
             "config.json",
@@ -162,5 +162,13 @@ mod tests {
         assert!(verify(&PIN, &dir).is_err());
         fetch(&PIN, home.path(), Some(source.path())).unwrap();
         verify(&PIN, &dir).unwrap();
+    }
+
+    #[test]
+    fn the_pinned_model_matches_what_doctor_looks_for() {
+        let names: Vec<&str> = MODEL.files.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, crate::paths::MODEL_FILES);
+        let models = std::path::Path::new("m");
+        assert_eq!(MODEL.dir(models), crate::paths::model_dir(models));
     }
 }

@@ -16,6 +16,18 @@ pub fn system1_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".skillvolution").join("system1"))
 }
 
+/// The pinned model's repository and commit (`fetch::MODEL` is built from these), and the
+/// files it needs: kept here, without the engine's dependencies, so that `skillvolution doctor`
+/// can see whether the model is on disk.
+pub const MODEL_REPO: &str = "ibm-granite/granite-embedding-97m-multilingual-r2";
+pub const MODEL_REVISION: &str = "d0638e6c9b1f30388df3fd3187951b547c422883";
+pub const MODEL_FILES: [&str; 3] = ["config.json", "tokenizer.json", "model.safetensors"];
+
+/// The directory of the pinned model under `models`, as `fetch::ModelPin::dir` names it.
+pub fn model_dir(models: &std::path::Path) -> PathBuf {
+    models.join(format!("{MODEL_REPO}@{MODEL_REVISION}"))
+}
+
 /// The longest socket path every Unix takes: macOS holds 104 bytes, Linux 108.
 #[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;

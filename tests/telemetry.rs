@@ -125,11 +125,7 @@ fn the_summary_aggregates_searches_loads_usage_and_errors() {
     assert_eq!(report["events"], 9);
     assert_eq!(report["searches"], 4);
     assert_eq!(report["searches_empty"], 3);
-    assert_eq!(
-        report["searches_without_results"],
-        json!([{"name": "kubernetes", "count": 2}]),
-        "dropped (null) queries are not listed; searches outside the window are excluded"
-    );
+    assert!(report.get("searches_without_results").is_none(), "{report}");
     assert_eq!(
         report["loaded_without_report"],
         json!([{"id": "loaded-skill", "version": 1, "unreported": 1, "loaded": 1}]),
@@ -181,10 +177,8 @@ fn the_readable_summary_is_concise_and_omits_empty_sections() {
     let db = seeded(dir.path());
     let output = run(&db, &["telemetry", "summary", "--since", "2090-01-01"]);
     let text = stdout(&output);
-    assert!(
-        text.contains("Top queries without results:\n  kubernetes: 2"),
-        "{text}"
-    );
+    assert!(!text.contains("kubernetes"), "{text}");
+    assert!(text.contains("Searches: 4, without results: 3"), "{text}");
     assert!(text.contains("loaded-skill v1: 1 of 1 loads"), "{text}");
     assert!(text.contains("mcp_error get_skill rejected: 1"), "{text}");
 

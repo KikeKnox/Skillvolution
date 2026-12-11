@@ -19,7 +19,7 @@ pub use agent::{
 };
 pub use client_model::{ClientModel, ModelSelector, implied_provider};
 pub use client_version::{StoredVersion, stored_client_version};
-pub use events::{Event, MAX_REASON_CHARS, error_class, scrub_text, search_query_for_event};
+pub use events::{Event, MAX_REASON_CHARS, error_class, scrub_text};
 pub use location::{default_database, network_fs, warn_if_unsafe};
 pub use outcomes::{OutcomeRecord, OutcomeSummary};
 pub use promotion::{

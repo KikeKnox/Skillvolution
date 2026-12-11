@@ -138,6 +138,8 @@ fn installs_gemini_project_files() {
         assert_eq!(groups.len(), 1, "{event}");
         let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
         assert!(command.contains("skillvolution"), "{event}: {command}");
+        // Gemini CLI counts `timeout` in milliseconds.
+        assert_eq!(groups[0]["hooks"][0]["timeout"], 10_000, "{event}");
     }
     let session_cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         .as_str()
