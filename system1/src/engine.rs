@@ -11,7 +11,7 @@ use crate::{
     protocol::{ItemRef, Kind},
     store::{self, Store},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -123,6 +123,21 @@ impl ItemScorer for ModelScorer {
             .collect();
         Ok(Outcome::Scores(self.score_vectors(query, &vectors, kind)?))
     }
+
+    fn similar(&self, texts: &[String], vault: &Path, items: &[ItemRef]) -> Result<Outcome> {
+        self.model()?;
+        let keys: Vec<(String, i64)> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.version))
+            .collect();
+        let lookup = Store::vectors(vault, &self.model_id, &keys)?;
+        if lookup.missing {
+            return Ok(Outcome::NotReady);
+        }
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let candidate = self.embed(&texts)?;
+        Ok(Outcome::Scores(similarities(&candidate, lookup.found)?))
+    }
 }
 
 impl ModelScorer {
@@ -208,6 +223,44 @@ fn best_per_item(per_text: Vec<(String, Vec<f32>)>) -> Vec<(String, Vec<f32>)> {
     best
 }
 
+/// How much a candidate resembles an item: the mean of the cosines of their first texts
+/// (description with tags) and of their second (start of the body), each a unit vector.
+/// Both have exactly the two vectors of `item_texts`, else it is an error.
+pub fn similarity(candidate: &[Vec<f32>], item: &[Vec<f32>]) -> Result<f32> {
+    ensure!(
+        candidate.len() == 2 && item.len() == 2,
+        "a similarity takes two vectors per side, got {} and {}",
+        candidate.len(),
+        item.len()
+    );
+    Ok(mean_of_slots(
+        dot(&candidate[0], &item[0]),
+        dot(&candidate[1], &item[1]),
+    ))
+}
+
+/// The combination of the two slots' cosines that `similarity` uses.
+pub fn mean_of_slots(description: f32, body: f32) -> f32 {
+    (description + body) / 2.0
+}
+
+/// `(id, similarity)` for each distinct id of `items` (id, vectors per text), in order of
+/// first appearance; an id with several revisions scores as the most similar of them.
+pub fn similarities(
+    candidate: &[Vec<f32>],
+    items: Vec<(String, Vec<Vec<f32>>)>,
+) -> Result<Vec<(String, f32)>> {
+    let mut scores: Vec<(String, f32)> = Vec::new();
+    for (id, vectors) in items {
+        let score = similarity(candidate, &vectors)?;
+        match scores.iter_mut().find(|(seen, _)| *seen == id) {
+            Some((_, best)) => *best = best.max(score),
+            None => scores.push((id, score)),
+        }
+    }
+    Ok(scores)
+}
+
 /// The cosine similarity of two unit vectors.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -216,6 +269,45 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_similarity_is_the_mean_of_the_two_slots() {
+        let candidate = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        // Cosine 1.0 on the description, 0.0 on the body.
+        let item = vec![vec![1.0, 0.0], vec![1.0, 0.0]];
+        assert_eq!(similarity(&candidate, &item).unwrap(), 0.5);
+        assert_eq!(similarity(&candidate, &candidate).unwrap(), 1.0);
+        // The slots do not cross: description against body is ignored.
+        let swapped = vec![vec![0.0, 1.0], vec![1.0, 0.0]];
+        assert_eq!(similarity(&candidate, &swapped).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_vector_count_other_than_two_is_an_error() {
+        let two = vec![vec![1.0], vec![1.0]];
+        let one = vec![vec![1.0]];
+        let three = vec![vec![1.0]; 3];
+        for (candidate, item) in [(&one, &two), (&two, &three), (&two, &Vec::new())] {
+            assert!(similarity(candidate, item).is_err());
+        }
+        assert!(similarities(&one, vec![("a".into(), two)]).is_err());
+    }
+
+    #[test]
+    fn similarities_are_one_per_id_in_order_of_first_appearance() {
+        let candidate = vec![vec![1.0, 0.0]; 2];
+        let near = vec![vec![1.0, 0.0]; 2];
+        let far = vec![vec![0.0, 1.0]; 2];
+        let items = vec![
+            ("a".to_owned(), far.clone()),
+            ("b".to_owned(), far),
+            ("a".to_owned(), near),
+        ];
+        assert_eq!(
+            similarities(&candidate, items).unwrap(),
+            [("a".to_owned(), 1.0), ("b".to_owned(), 0.0)]
+        );
+    }
 
     #[test]
     fn an_item_sent_as_two_texts_scores_its_chunkwise_max() {

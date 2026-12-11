@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use skillvolution_system1::{
     daemon::{self, ItemScorer, Outcome},
-    engine::ModelScorer,
+    engine::{ModelScorer, similarities},
     fetch::{self, MODEL},
     paths::system1_dir,
     protocol::{ItemRef, Kind},
@@ -153,6 +153,22 @@ impl ItemScorer for FakeScorer {
             }
         }
         Ok(Outcome::Scores(scores))
+    }
+
+    fn similar(&self, texts: &[String], vault: &Path, items: &[ItemRef]) -> Result<Outcome> {
+        if !self.ready() {
+            bail!("the System 1 model is not loaded");
+        }
+        let keys: Vec<(String, i64)> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.version))
+            .collect();
+        let lookup = Store::vectors(vault, FAKE_MODEL, &keys)?;
+        if lookup.missing {
+            return Ok(Outcome::NotReady);
+        }
+        let candidate: Vec<Vec<f32>> = texts.iter().map(|text| fake_embed(text)).collect();
+        Ok(Outcome::Scores(similarities(&candidate, lookup.found)?))
     }
 }
 

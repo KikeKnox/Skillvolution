@@ -16,6 +16,9 @@ pub const VAULT_SCHEMA_VERSION: i64 = 11;
 pub const TEXT_VERSION: u32 = 2;
 /// The lowest score, as `shown_score` gives it, that counts as a match.
 pub const THRESHOLD: f64 = 0.350;
+/// The lowest similarity, as `shown_score` gives it, at which a candidate lesson counts as
+/// resembling a vault item (`Request::Similar`). Measured by `skillvolution-eval duplicates`.
+pub const SIMILAR_THRESHOLD: f64 = 0.859;
 /// How much of an item's body is scored.
 pub const BODY_CHARS: usize = 2000;
 
@@ -57,6 +60,13 @@ pub enum Request {
         query: String,
         vault: String,
         kind: Kind,
+        items: Vec<ItemRef>,
+    },
+    /// How much a candidate resembles each item: `texts` are the candidate's `item_texts`,
+    /// which are only embedded, never stored. Answered like `Score`, without a calibration.
+    Similar {
+        texts: Vec<String>,
+        vault: String,
         items: Vec<ItemRef>,
     },
     /// Asks the daemon to exit, whoever else is connected.
@@ -121,6 +131,21 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn similar_requests_round_trip() {
+        let request = Request::Similar {
+            texts: vec!["description".into(), "body".into()],
+            vault: "/v.db".into(),
+            items: vec![ItemRef {
+                id: "a".into(),
+                version: 2,
+            }],
+        };
+        let line = serde_json::to_string(&request).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+        assert!(line.starts_with(r#"{"similar":{"texts":["#), "{line}");
     }
 
     #[test]

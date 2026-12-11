@@ -4,7 +4,10 @@
 use crate::items::{Item, load_items};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use skillvolution_system1::{engine::ModelScorer, protocol::item_texts};
+use skillvolution_system1::{
+    engine::{ModelScorer, mean_of_slots},
+    protocol::item_texts,
+};
 use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
 
 /// The share of the origins the threshold must keep on the half that chooses it. Above the
@@ -63,7 +66,7 @@ impl Scheme {
         match self {
             Scheme::AnyPair => description.max(body).max(cos[0][1]).max(cos[1][0]),
             Scheme::SameSlot => description.max(body),
-            Scheme::Mean => (description + body) / 2.0,
+            Scheme::Mean => mean_of_slots(description, body),
             Scheme::Description => description,
             Scheme::Body => body,
         }

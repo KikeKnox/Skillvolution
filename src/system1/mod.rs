@@ -267,18 +267,37 @@ impl Client {
         kind: Kind,
         timeout: Duration,
     ) -> Result<Scored> {
-        let deadline = Instant::now() + timeout;
         let request = Request::Score {
             query: query.into(),
             vault: self.vault.clone(),
             kind,
             items: items.to_vec(),
         };
-        match self.ask(&request, deadline)? {
+        self.scored(&request, timeout)
+    }
+
+    /// How much the candidate with `texts` (its `item_texts`) resembles each of `items` of the
+    /// vault; answered as `score` is. The daemon only embeds the texts.
+    pub fn similar(
+        &mut self,
+        texts: &[String],
+        items: &[ItemRef],
+        timeout: Duration,
+    ) -> Result<Scored> {
+        let request = Request::Similar {
+            texts: texts.to_vec(),
+            vault: self.vault.clone(),
+            items: items.to_vec(),
+        };
+        self.scored(&request, timeout)
+    }
+
+    fn scored(&mut self, request: &Request, timeout: Duration) -> Result<Scored> {
+        match self.ask(request, Instant::now() + timeout)? {
             Response::Scores { scores } => Ok(Scored::Scores(scores)),
             Response::NotReady => Ok(Scored::NotReady),
             Response::Error { .. } => Ok(Scored::Refused),
-            other => bail!("unexpected answer to score: {other:?}"),
+            other => bail!("unexpected answer: {other:?}"),
         }
     }
 

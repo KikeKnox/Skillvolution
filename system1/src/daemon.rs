@@ -33,6 +33,10 @@ pub trait ItemScorer: Send + Sync {
     /// `(id, score)` for each distinct item id, in order of first appearance, from the head of
     /// `kind` over the item's vectors in `vault`; `NotReady` when one of them is missing.
     fn score(&self, query: &str, vault: &Path, items: &[ItemRef], kind: Kind) -> Result<Outcome>;
+    /// `(id, similarity)` for each distinct item id, in order of first appearance, between
+    /// the candidate with `texts` (its `item_texts`) and the item's vectors in `vault`;
+    /// `NotReady` when one of them is missing. Nothing of the candidate is stored.
+    fn similar(&self, texts: &[String], vault: &Path, items: &[ItemRef]) -> Result<Outcome>;
 }
 
 pub enum Outcome {
@@ -203,21 +207,16 @@ fn answer(request: Request, scoring: &Scoring) -> Response {
             vault,
             kind,
             items,
-        } => {
-            // Scored even while that vault's backfill runs: every hello starts one, and an
-            // item counts as found only once all its vectors are written.
-            let vault = Path::new(&vault);
-            match scoring.scorer.score(&query, vault, &items, kind) {
-                Ok(Outcome::Scores(scores)) => Response::Scores { scores },
-                Ok(Outcome::NotReady) => {
-                    scoring.backfill(vault);
-                    Response::NotReady
-                }
-                Err(err) => Response::Error {
-                    message: format!("{err:#}"),
-                },
-            }
-        }
+        } => scoring.reply(Path::new(&vault), |vault| {
+            scoring.scorer.score(&query, vault, &items, kind)
+        }),
+        Request::Similar {
+            texts,
+            vault,
+            items,
+        } => scoring.reply(Path::new(&vault), |vault| {
+            scoring.scorer.similar(&texts, vault, &items)
+        }),
     }
 }
 
@@ -233,6 +232,23 @@ impl Scoring {
         Scoring {
             scorer,
             backfilling: Arc::default(),
+        }
+    }
+
+    /// The response to a request scored by `run` on `vault`. Scored even while that vault's
+    /// backfill runs: every hello starts one, and an item counts as found only once all its
+    /// vectors are written. A missing vector starts a backfill. The error text never carries
+    /// the request's own text.
+    fn reply(&self, vault: &Path, run: impl FnOnce(&Path) -> Result<Outcome>) -> Response {
+        match run(vault) {
+            Ok(Outcome::Scores(scores)) => Response::Scores { scores },
+            Ok(Outcome::NotReady) => {
+                self.backfill(vault);
+                Response::NotReady
+            }
+            Err(err) => Response::Error {
+                message: format!("{err:#}"),
+            },
         }
     }
 
@@ -382,6 +398,10 @@ mod tests {
                 items.iter().map(|item| (item.id.clone(), 1.0)).collect(),
             ))
         }
+
+        fn similar(&self, _: &[String], vault: &Path, items: &[ItemRef]) -> Result<Outcome> {
+            self.score("", vault, items, Kind::Skill)
+        }
     }
 
     fn hello(vault: &str) -> Request {
@@ -467,6 +487,32 @@ mod tests {
         assert!(matches!(scores, Response::Scores { .. }), "{scores:?}");
     }
 
+    #[test]
+    fn a_similar_request_is_dispatched_as_a_score_is() {
+        let scorer = Arc::new(SlowScorer::default());
+        let scoring = Scoring::new(scorer.clone());
+        let similar = || Request::Similar {
+            texts: vec!["d".into(), "b".into()],
+            vault: "/a.db".into(),
+            items: vec![ItemRef {
+                id: "a".into(),
+                version: 1,
+            }],
+        };
+
+        // A missing vector: not ready, and the vault's backfill starts.
+        assert_eq!(answer(similar(), &scoring), Response::NotReady);
+        assert!(backfilling(&scoring, "/a.db"));
+        wait_until_filled(&scoring, "/a.db");
+        assert_eq!(
+            answer(similar(), &scoring),
+            Response::Scores {
+                scores: vec![("a".into(), 1.0)]
+            }
+        );
+        assert_eq!(scorer.backfills.load(Ordering::SeqCst), 1);
+    }
+
     /// Fails every backfill, by panicking or by returning an error.
     struct FailingScorer {
         panics: bool,
@@ -487,6 +533,10 @@ mod tests {
         }
 
         fn score(&self, _: &str, _: &Path, _: &[ItemRef], _: Kind) -> Result<Outcome> {
+            Ok(Outcome::NotReady)
+        }
+
+        fn similar(&self, _: &[String], _: &Path, _: &[ItemRef]) -> Result<Outcome> {
             Ok(Outcome::NotReady)
         }
     }
