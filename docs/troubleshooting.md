@@ -177,6 +177,12 @@ The rejection message names the check. In order of likelihood:
   (compared trimmed and lowercased — pass the evaluator's line verbatim) and must match
   `scope`: `keep project` needs `scope: "project"`, `keep global` needs `global` or no
   `scope`. A `discard` verdict must not be published at all.
+- **resembles an existing entry** — `this skill resembles the existing skill X, which is
+  not in compared_with`: a new id whose best match in the vault was not compared. Have the
+  evaluator judge the candidate against X (`compare_candidate` with `bodies: [X]`); if it
+  improves X, publish it as X's next version (`expected_version` = X's version), otherwise
+  repeat the call with X in `compared_with`. Do not add the id just to get past the check.
+  `publish_agent` refuses the same way.
 - **scope is fixed per id** — `skill ID already exists with scope …; choose a different
   id`. Republishing under a different scope isn't allowed; use a new id.
 - **no project key** — `scope: "project"` on a server started outside a git repo fails

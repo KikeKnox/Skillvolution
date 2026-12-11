@@ -77,7 +77,7 @@ fn lean_session_start(visible: i64, delegates: bool, notices: Option<&str>) -> S
     let mut text = format!(
         "Skillvolution vault (shared procedural memory; {skills}). Before any non-trivial \
          task, follow step 1 of the `evolution` skill: skills matching each request are \
-         suggested with it; otherwise run `search_skills` with 2-5 English keywords. Then \
+         suggested with it; otherwise run `search_skills`, writing `query` as that tool asks. Then \
          tell the user in one line which vault skill you are applying (id and version) or \
          that none matched. When you realize mid-task that you lack the know-how, follow \
          the `skill-acquisition` skill."

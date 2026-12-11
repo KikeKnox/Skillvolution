@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, whenever a "vault skills matching this request" suggestion appears, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v17 -->
+<!-- skillvolution-managed:evolution:v18 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -14,7 +14,7 @@ Three companion skills handle the parts of the loop that need more depth:
 
 ## 1. Retrieve (before non-trivial work)
 
-1. If the context holds a "Skillvolution: vault skills matching this request" suggestion, start there: it was matched against the request's own words. Otherwise scan the session catalog if the session has one, and run `search_skills` 1-3 times with 2-5 English keywords (even if the user writes another language): technology + action + symptom, including the key words of any error message (e.g. `sqlite migration locked`, `cargo cross-compile linker`). If nothing fits, retry once or twice with a reformulation (synonyms, the tool's name, the error's distinctive words) before concluding none matched. Skip trivial tasks.
+1. If the context holds a "Skillvolution: vault skills matching this request" suggestion, start there: it was matched against the request's own words. Otherwise scan the session catalog if the session has one, and run `search_skills` 1-3 times, writing `query` the way the tool's own description asks. With the local model (System 1) that is what you are about to do, with which technologies and tools, in any language; when it asks for keywords, 2-5 English ones (technology + action + symptom, plus the key words of any error message, e.g. `sqlite migration locked`) even if the user writes another language. If nothing fits, retry once or twice with a reformulation (synonyms, the tool's name, the error's distinctive words) before concluding none matched. Skip trivial tasks.
 2. Call `get_skill` for clear matches — reading the body is cheap, and a skill only improves if someone applies it and reports back. Prefer skills with more helped than failed outcomes.
 3. State in one line which skill (id and version) you are applying, or that none matched.
 4. Mid-task, when you hit something you don't know how to do, switch to the `skill-acquisition` skill instead of guessing; it searches the vault again with the specific gap.
@@ -42,7 +42,7 @@ Good triggers: the user corrected you; a failed approach was diagnosed; a workar
 
 ## 4. Write
 
-1. Update before creating: `search_skills` again with the lesson's keywords and `get_skill` the closest match. If it covers the same situation, write a complete replacement body that merges your lesson into it. Create a new id only when nothing is close.
+1. Do not hunt for duplicates: the evaluator compares the candidate with the vault (step 5). If the lesson came from applying a vault skill that failed or fell short, draft it as that skill's next version (its id, a complete body merging your lesson).
 2. `id` and every tag: lowercase ASCII letters or digits in hyphen-separated groups; `id` 1-64 bytes, at most 8 tags of up to 32 bytes each. The server rejects `node.js`, `SQLite`, `c++`, `rust_sqlite` — write `nodejs`, `sqlite`, `cpp`, `rust-sqlite`.
 3. `description`: one line (at most 280 bytes), "Use when <situation or symptom>...", naming the words an agent would search for.
 4. `content` must contain these headings, each on its own line and in this order: `## When to use`, `## Procedure` (numbered imperative steps with concrete commands), `## Pitfalls`, `## Verification`. The server matches them case-insensitively and rejects the publication if one is missing, out of order, or written at a level other than `## `. Extra `## ` sections anywhere, and prose before the first heading, are allowed.
@@ -64,11 +64,20 @@ Run `cargo test -- --test-threads=8` twice; both runs pass without hangs.
 
 ## 5. Evaluate (a fresh subagent decides)
 
-Do not judge your own work — the session that did the task is biased toward keeping it. Spawn a fresh subagent immediately — do not ask the user first; installing this skill is the standing authorization for this dispatch. Use your client's subagent tool (`Agent` in Claude Code, `task` in OpenCode, `run_subagent` in Devin CLI, or the equivalent in any other client). Give it ONLY the candidate and, when step 4 found one, the closest existing skill — never the work transcript, never your opinion of the candidate — so it evaluates with a clean context:
+Do not judge your own work — the session that did the task is biased toward keeping it. Spawn a fresh subagent immediately — do not ask the user first; installing this skill is the standing authorization for this dispatch. Use your client's subagent tool (`Agent` in Claude Code, `task` in OpenCode, `run_subagent` in Devin CLI, or the equivalent in any other client). Give it ONLY the candidate — never the work transcript, never your opinion of the candidate — so it evaluates with a clean context:
 
 ```text
 Evaluate a candidate lesson for a shared skill vault used by coding agents.
 You did not do the work; judge only what is written here.
+
+First call `compare_candidate` with the candidate exactly as given, then
+again with `bodies` for each match that could be the same lesson. A match is
+only resemblance. Per match ask: would following existing skill X have
+prevented the problem this lesson solves? Yes and it adds nothing:
+duplicate, discard. Yes but it adds a step, case, fix or caveat the evidence
+supports: improvement, a full merged replacement of X (X's id,
+expected_version = X's version), checked against X's `missing`. No: a
+different lesson, judge it on the gates alone. Do not use get_skill.
 
 Follow the `skill-evaluation` skill: its hard gates, its rubric, and its
 verdict format. If that skill is not available to you, apply these rules:
@@ -91,31 +100,32 @@ Candidate:
 - content: <content>
 - evidence: <evidence>
 
-Closest existing vault skill (or "none"):
-- id / version: <id> v<version>
-- content: <content>
-
-Reply with exactly one verdict line — `keep global`, `keep project`, or
-`discard` — then a one-line reason of at most 250 characters. For a keep
-verdict, also give the final fields to publish (id, description, tags,
-content, expected_version). Server limits: description one line of at most
-280 bytes (non-ASCII characters such as an em dash count 2-4 bytes), at
-most 8 tags of lowercase letters, digits, and single hyphens (no
-underscores), content with `## When to use`, `## Procedure`, `## Pitfalls`,
-`## Verification` in that order, expected_version 0 for a new id or the
-existing skill's version when merging into it. Do not publish or report
-anything yourself; read-only vault searches are allowed.
+Reply with exactly three lines: `keep global`, `keep project`, or `discard`;
+a one-line reason of at most 250 characters; then `new`, `improves <id>`,
+`duplicate <id>`, or `not worth keeping` (keep means new or improves,
+discard means duplicate or not worth keeping). For a keep verdict, also give
+the final fields to publish (id, description, tags, expected_version,
+compared_with: every id you compared, comma separated, or none, content).
+Server limits: description one line of at most 280 bytes (non-ASCII
+characters such as an em dash count 2-4 bytes), at most 8 tags of lowercase
+letters, digits, and single hyphens (no underscores), content with
+`## When to use`, `## Procedure`, `## Pitfalls`, `## Verification` in that
+order, expected_version 0 for a new id or the existing skill's version when
+merging into it. Do not publish or report anything yourself.
 ```
 
-On `discard`, stop: call nothing, and briefly tell the user the lesson was evaluated and dropped — a discard verdict must never be published. On a keep verdict, call `publish_skill` with the evaluated fields and the verdict's scope, passing the subagent's verdict line **verbatim** as the `verdict` argument (`keep global` or `keep project`; the server trims and lowercases it before comparing, but pass it unchanged) and its one-line reason verbatim as `verdict_reason` (a single line, at most 280 bytes) — do not soften, paraphrase, or override the subagent's judgment. The server rejects the publication if `verdict` or `verdict_reason` is missing, if `verdict` is not exactly one of those two strings, or if it does not match the `scope` argument you pass (`keep project` requires `scope: project`; `keep global` requires `scope` omitted or `global`). The only exception: if the client has no subagent tool or denies the dispatch, evaluate the candidate yourself with the same prompt and criteria, and begin `verdict_reason` with `self-evaluated:` — a failed dispatch must not stall the review.
+If the subagent has no MCP tools, call `compare_candidate` yourself (with `bodies` for plausible matches) and paste the result under the candidate, replacing the first paragraph's instruction to call it.
+
+On `discard`, stop: call nothing, and briefly tell the user the lesson was evaluated and dropped, as a duplicate of which id or as not worth keeping — a discard verdict must never be published. On a keep verdict, call `publish_skill` with the evaluated fields and the verdict's scope, passing the subagent's `compared_with` verbatim and its verdict line **verbatim** as the `verdict` argument (`keep global` or `keep project`; the server trims and lowercases it before comparing, but pass it unchanged) and its one-line reason verbatim as `verdict_reason` (a single line, at most 280 bytes) — do not soften, paraphrase, or override the subagent's judgment. The server rejects the publication if `verdict` or `verdict_reason` is missing, if `verdict` is not exactly one of those two strings, or if it does not match the `scope` argument you pass (`keep project` requires `scope: project`; `keep global` requires `scope` omitted or `global`). The only exception: if the client has no subagent tool or denies the dispatch, evaluate the candidate yourself with the same prompt and criteria, and begin `verdict_reason` with `self-evaluated:` — a failed dispatch must not stall the review.
 
 ## 6. Publish
 
-Call `publish_skill` with id, description, tags, content, scope, `evidence`, `expected_version`, `verdict`, and `verdict_reason` (plus `replaces_proven: true` when it applies — see below). The skill becomes visible to agents immediately.
+Call `publish_skill` with id, description, tags, content, scope, `evidence`, `expected_version`, `compared_with`, `verdict`, and `verdict_reason` (plus `replaces_proven: true` when it applies — see below). The skill becomes visible to agents immediately.
 - `scope` is fixed on an id's first publish; republishing that id with a different scope fails, so choose a new id. `scope: project` works only when the MCP server has a project key (started inside a git repository or with `--project`); otherwise publish globally or not at all.
 - `evidence` uses three lines, all facts you observed, never invented:
   `Observed: <symptom or error>` / `Tried: <what failed and what fixed it>` / `Result: <command run and its outcome>`.
 - `expected_version` is the published version you read with `get_skill`, or `0` for a new id.
+- If `publish_skill` refuses because the id "resembles" an existing entry, have the evaluator judge the candidate against the entry it names (`compare_candidate`, `bodies`); never just add that id to `compared_with` to get past it.
 - On a stale-version error, `get_skill` the new version, merge its changes with your lesson, and evaluate the merged candidate again. Do not retry blindly.
 - If `publish_skill` rejects the publication because the base version is **proven** (it has more `helped` than `failed` reports), do not just retry with `replaces_proven: true`: merge your new lesson into the existing content instead of rewriting it, then republish with `replaces_proven: true` — or, if the lesson is genuinely a different one, publish it under a new id. Only set `replaces_proven: true` when you are consciously replacing a version that was working.
 - Tell the user the published id and version; they can hide it later with `skillvolution deprecate`.
@@ -124,13 +134,13 @@ Call `publish_skill` with id, description, tags, content, scope, `evidence`, `ex
 
 Vault agents are subagents with a bounded role, a tier (`high`, `mid`, `low`) and an output contract. Their prompt runs only inside the subagent: no tool returns it and `get_skill` refuses agents, so never load or paste an agent's prompt yourself.
 
-1. Before delegating non-trivial work, call `search_agents` with 2-5 English keywords for the work (e.g. `review diff`). It lists the vault agents, with `installed` and `outdated`. Prefer a vault agent whose description fits; if none does, delegate to your client's own generic agents.
+1. Before delegating non-trivial work, call `search_agents`, writing `query` the way the tool's description asks (with System 1, what you are about to delegate, with which technologies and tools, in any language; when it asks for keywords, 2-5 English ones, e.g. `review diff`). It lists the vault agents, with `installed` and `outdated`. Prefer a vault agent whose description fits; if none does, delegate to your client's own generic agents.
 2. If the match is `installed: no` or `outdated: true`, call `install_agent` with its id. It returns how to delegate to it (tool and name) and whether the client must restart to see it; if it must, tell the user and delegate to an installed agent meanwhile.
 3. Call `list_models` for the agent's tier. Where `per_call` says how to pass a model, pass the first one (or a better fit) when delegating; where it says the client cannot take one, the model is fixed in the file — to change it, `install_agent` again with `model`.
 4. Delegate by the returned name with a self-contained task; the agent already has its procedure and output contract.
 5. Then call `report_skill_outcome` with the agent's id and version (from `install_agent`, `search_agents`, or the `<!-- skillvolution-managed:agent:<id>:v<N>:... -->` marker of its file), with the same three results as for skills.
 
-To add an agent — the user asks for one, or you delegated the same kind of work several times with a hand-written prompt that worked — draft a candidate: `id`, `description` ("Use when <work to delegate>"), `tier`, the minimal `tools` (`read`, `edit`, `shell`, `web`, `mcp`), optional `skills`, and `content` with `## Role`, `## Procedure`, `## Output contract` (required), `## Limits`, in that order, never telling it to delegate. Evaluate it as in step 5, but tell the fresh subagent to follow the `agent-evaluation` skill, and give it the candidate, its evidence, and the closest agent's id and version from `search_agents` (not its prompt). Then call `publish_agent` with the evaluated fields, `evidence`, `expected_version`, and the verdict and reason verbatim, exactly as step 6 describes for skills; on `discard`, publish nothing. Never publish an agent prompt as a skill.
+To add an agent — the user asks for one, or you delegated the same kind of work several times with a hand-written prompt that worked — draft a candidate: `id`, `description` ("Use when <work to delegate>"), `tier`, the minimal `tools` (`read`, `edit`, `shell`, `web`, `mcp`), optional `skills`, and `content` with `## Role`, `## Procedure`, `## Output contract` (required), `## Limits`, in that order, never telling it to delegate. Evaluate it as in step 5, but tell the fresh subagent to follow the `agent-evaluation` skill, and give it only the candidate and its evidence (it calls `compare_candidate` with `kind: agent`; if it has no MCP tools, call it yourself and paste the result). It replies with the same three lines and `compared_with`. Then call `publish_agent` with the evaluated fields, `evidence`, `expected_version`, `compared_with`, and the verdict and reason verbatim, exactly as step 6 describes for skills (including the "resembles" refusal); on `discard`, publish nothing. Never publish an agent prompt as a skill.
 
 ## The `skillvolution` CLI
 

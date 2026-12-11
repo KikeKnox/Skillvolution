@@ -329,11 +329,11 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
         "capabilities": {"tools": {"listChanged": false}},
-        "instructions": "Call search_skills before starting non-trivial work (matching skills may also be suggested with each request), \
+        "instructions": "Call search_skills before starting non-trivial work, writing `query` as that tool asks (matching skills may also be suggested with each request), \
             and get_skill to load a match's body; tell the user in one line which skill (id and version) you are applying. \
             Every skill loaded with get_skill needs a report: after applying it, call report_skill_outcome so future rankings reflect what happened. \
             When you hit something you don't know how to do, follow the skill-acquisition skill: search the vault first, then research and verify. \
-            Only call publish_skill after a fresh subagent following the skill-evaluation skill has judged the lesson worth keeping. \
+            Only call publish_skill after a fresh subagent following the skill-evaluation skill has judged the lesson worth keeping, comparing it first with compare_candidate. \
             Before delegating work to a subagent, call search_agents; install a match with install_agent and delegate to it by the name it returns, \
             passing a model from list_models where the client takes one per call; never load an agent's prompt (get_skill refuses agents). \
             After the delegation, call report_skill_outcome with the agent's id and version. \

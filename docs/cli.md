@@ -93,6 +93,8 @@ comment (`# ...` after whitespace, outside a leading quoted value) is ignored; m
 YAML values are rejected; other keys are ignored. The rest of the file is
 the content, minus any `<!-- skillvolution-managed:... -->` line.
 
+For a new id, the vault entries it resembles are printed to stderr (`ID resembles existing vault entries:`, then `ID vN (similarity S)` per entry, without the similarity when the comparison was lexical). It is information only: the CLI never refuses for it. System 1 answers only if its daemon already runs; the CLI never starts it.
+
 Before touching the vault the file is checked and every problem is reported at once with
 a template: missing id, invalid id, missing or multi-line description (at most 280
 bytes), invalid tags (lowercase-hyphenated, at most 8, 32 bytes each), and the four `## `
@@ -841,7 +843,7 @@ Manages System 1, the optional local semantic ranking for `search_skills` and
 line on stdout. `initialize` negotiates the protocol version (`2025-06-18`,
 `2025-03-26`, `2024-11-05` supported; an unrecognized version falls back to the newest)
 and returns `capabilities.tools` plus `instructions` for the agent. `ping` returns `{}`,
-`tools/list` returns the nine tools below, `tools/call` dispatches by `name`.
+`tools/list` returns the ten tools below, `tools/call` dispatches by `name`.
 
 | MCP tool | What it does |
 |---|---|
@@ -854,6 +856,7 @@ and returns `capabilities.tools` plus `instructions` for the agent. `ping` retur
 | `install_agent` | Writes an agent's subagent file for the calling client (as `agents add`), kept out of git via `.git/info/exclude`; says how to delegate and whether a restart is needed |
 | `list_models` | The enabled models of a tier for the calling client, and how to pass each per delegation call (or that the client can't) |
 | `publish_agent` | Publishes a new agent or version (`AGENT.md` fields) after a `keep global` / `keep project` verdict from an evaluator following `agent-evaluation`; never returns the prompt |
+| `compare_candidate` | Read-only: lists the vault entries that resemble a candidate skill or agent, and returns the full text of chosen skills with the commands and code the candidate lacks; records no load |
 
 Protocol errors are JSON-RPC errors on the same `id`:
 
@@ -871,7 +874,7 @@ model can read and react to it.
 
 `search_skills` never returns agents and `get_skill` refuses an agent id (telling the
 model to delegate instead); agents have their own tools (`search_agents`,
-`install_agent`, `list_models`, `publish_agent`), none of which ever returns an agent's prompt. `report_skill_outcome` accepts
+`install_agent`, `list_models`, `publish_agent`, `compare_candidate`), none of which ever returns an agent's prompt. `report_skill_outcome` accepts
 an agent id with the version from the generated file's marker. `publish_skill` cannot
 publish agents, and an id already used by an agent is refused (use `publish_agent`).
 
@@ -1011,6 +1014,7 @@ asks for a restart if OpenCode is 1.x (`restart_needed: true`), and each `per_ca
 | `verdict` | string | required; exactly `keep global` or `keep project`, compared trimmed and lowercased, and must match `scope` — `discard` is refused outright |
 | `verdict_reason` | string | required; single line, ≤ 280 bytes |
 | `replaces_proven` | boolean | required to be `true` when the base version has more `helped` than `failed` reports |
+| `compared_with` | string[] | the ids the evaluator compared the candidate with (see `compare_candidate`); a new id is refused unless its best match is listed |
 
 Publishes immediately and returns the new revision summary plus a `next` hint. On
 success the revision's `review_note` stores `"<verdict>: <verdict_reason>"`. Notable
@@ -1025,15 +1029,37 @@ rejections (all returned as `isError` tool results):
   choose a different id`);
 - a stale base (`stale base: expected N, current published version is M`) — `get_skill`
   the new version, merge, and re-evaluate;
+- a new id whose best match in the vault is not in `compared_with` (`this skill resembles the existing skill X, which is not in compared_with: …`) — have the evaluator judge the candidate against X, then publish it as a new version of X or repeat the call with X listed;
 - replacing a proven version without `replaces_proven: true` — merge the base's content
   rather than rewriting it, or publish under a new id.
 
 Every refusal after the arguments parse is recorded as a `publish_rejected` event.
 
+### compare_candidate
+
+| Param | Type | Constraint |
+|---|---|---|
+| `kind` | string | `skill` (default) or `agent` |
+| `id` | string | required; the id the candidate would be published under |
+| `description` | string | required; ≤ 280 bytes |
+| `tags` | string[] | ≤ 8 tags |
+| `content` | string | required; ≤ 65,536 bytes |
+| `bodies` | string[] | ids of visible skills whose full text to return |
+
+Read-only. Returns `engine` (`system1`, with each match's `similarity`, or `lexical` when
+the local model was unavailable) and `matches` of the same kind, best first, with no cap.
+Each id in `bodies` comes back with its full text and `missing`: the inline code and
+fenced-block lines of that skill that the candidate lacks. An agent's prompt is never
+returned. Reading a body here is not loading it: no load is recorded and nothing has to be
+reported. Nothing about the candidate is stored; the `compare` event holds only the
+engine, the kind and the matched ids. The evaluator calls it before its verdict, and
+`publish_skill`/`publish_agent` refuse a new id whose best match is not in
+`compared_with`.
+
 ### publish_agent
 
 `publish_skill`'s parameters and rules (`id`, `description`, `tags`, `evidence`,
-`expected_version`, `scope`, `verdict`, `verdict_reason`, `replaces_proven`), with an
+`expected_version`, `scope`, `verdict`, `verdict_reason`, `replaces_proven`, `compared_with`), with an
 agent's metadata and prompt instead of a skill's body — the fields of an `AGENT.md`:
 
 | Param | Type | Constraint |

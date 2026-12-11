@@ -71,7 +71,7 @@ flowchart LR
     subgraph bin["skillvolution binary"]
         direction TB
         hooks["hook session-start, prompt,<br/>tool-use, stop, ..."]
-        mcp["serve: MCP over stdio<br/>9 tools"]
+        mcp["serve: MCP over stdio<br/>10 tools"]
         cli["CLI: setup, doctor,<br/>publish, curation"]
     end
     clients -- "hooks or OpenCode plugin" --> hooks
@@ -82,8 +82,8 @@ flowchart LR
     cli --> db
 ```
 
-Its nine MCP tools (`search_skills`, `get_skill`, `report_skill_outcome`, `publish_skill`,
-`usage_report`, `search_agents`, `install_agent`, `list_models`, `publish_agent`) are
+Its ten MCP tools (`search_skills`, `get_skill`, `report_skill_outcome`, `publish_skill`,
+`usage_report`, `search_agents`, `install_agent`, `list_models`, `publish_agent`, `compare_candidate`) are
 listed in [docs/cli.md#mcp-tools](docs/cli.md#mcp-tools).
 
 ## Quick start

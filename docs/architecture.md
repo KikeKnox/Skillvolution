@@ -23,7 +23,7 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `mcp/` | JSON-RPC server over stdio, split by seam: `mod.rs` (`serve` loop, tool argument types, `initialize`), `tools.rs` (the nine tool schemas behind `tools/list`), `dispatch.rs` (`tools/call`: argument validation, `publish_agent`, `usage_report`) |
+| `mcp/` | JSON-RPC server over stdio, split by seam: `mod.rs` (`serve` loop, tool argument types, `initialize`), `tools.rs` (the ten tool schemas behind `tools/list`), `dispatch.rs` (`tools/call`: argument validation, `publish_agent`, `usage_report`) |
 | `mcp_agents.rs` | The MCP agent tools behind `search_agents`, `install_agent` (the shared `agents::install`) and `list_models`; never return an agent's body |
 | `git_exclude.rs` | Keeps agent files written inside a project out of git: anchored lines in a marked block of `.git/info/exclude` (the common git dir for worktrees), removed on uninstall |
 
@@ -156,6 +156,16 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   take a description of up to 2,000 characters and return the items with a calibrated score of 0.350 or
   more (each item scored as the better of its description-and-tags text and its body text) with `engine: "system1"`; otherwise they use the lexical ranking below with
   `engine: "lexical"`. Both wait on the daemon at most `search_wait_ms`.
+- **Similarity.** `compare_candidate`, `publish_skill` and `publish_agent` (and the resemblance
+  message of `skillvolution publish`) ask the daemon with `Request::Similar`: the candidate's
+  `item_texts` (description and tags, start of the body) are embedded, never stored, and
+  scored against the vault items given by id and version. An item's similarity is the mean of the
+  cosine of the two slots; it counts as resembling at 0.859 (`SIMILAR_THRESHOLD`). The
+  threshold was measured on 94 real skills rewritten in English and Spanish: on the half that
+  did not choose it, 94 of 94 origins were found and on average 1.3 of the 93 other skills
+  also passed. Known limit: the rewrites were written by a model that had read the original, so
+  an independent rediscovery may score lower. Without System 1 (disabled, not running, failing)
+  the comparison is lexical and carries no `similarity`.
 - **Waits.** `[system1]` in `config.toml` may set `hello_wait_ms` (200), `hook_score_wait_ms`
   (3250: the measured worst case, a prompt at the 8 chunk cap, p99 on a Ryzen 7 7435HS,
   times 1.5) and `search_wait_ms` (2000), integers from 1 to 60000, read by `system1::Waits`.
@@ -458,7 +468,7 @@ Not supported: `role: primary`, Codex/Cursor/Hermes/Antigravity targets (Cursor 
 
 The `events` table records, locally, what the vault was used for: `session_start`, `suggest`,
 `search`, `load`, `outcome`, `publish`/`publish_rejected`, `delegation`, `review_reminder`,
-`mcp_error`, `hook_error`, `agent_install`/`agent_update`/`agent_remove`/`agent_promote`. Each row
+`compare`, `mcp_error`, `hook_error`, `agent_install`/`agent_update`/`agent_remove`/`agent_promote`. Each row
 carries the client and its stored version, the project key, the session when the client gives
 one, a subject (a skill or agent id) and a small JSON `data`. Never stored: prompt text,
 transcripts, file contents or absolute paths; queries are truncated and run through the credential

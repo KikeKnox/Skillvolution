@@ -2,7 +2,7 @@
 name: agent-evaluation
 description: Use when judging whether a candidate subagent deserves to become a shared Skillvolution vault agent (keep global, keep project, or discard), when reviewing or rewriting an existing vault agent, or when a vault agent keeps collecting failed reports. Gives the agent rubric, the hard gates, and the exact verdict format publish_agent expects.
 ---
-<!-- skillvolution-managed:agent-evaluation:v2 -->
+<!-- skillvolution-managed:agent-evaluation:v3 -->
 # Agent evaluation
 
 A vault agent is a subagent another orchestrator will delegate to without knowing you: it gets a task, runs its own prompt, and hands back what its output contract promises. It earns its place only if delegating to it is cheaper and more reliable than writing a task prompt for a generic worker. Your job is to keep the vault small and sharp: most candidates should be discarded, and the ones you keep should leave your hands better written than they arrived.
@@ -11,14 +11,21 @@ You are usually a fresh subagent handed only a candidate. Judge the text in fron
 
 ## When to use
 
-- A dispatching agent sends you a candidate agent (id, description, tier, effort, tools, skills, content, evidence), possibly with the id of the closest existing vault agent.
+- A dispatching agent sends you a candidate agent (id, description, tier, effort, tools, skills, content, evidence), possibly with a comparison against the vault.
 - You are asked to review, merge, or rewrite an existing vault agent.
 - An agent's current version has more `failed` than `helped` reports and someone asks whether to revise or deprecate it.
 - Not for lessons or procedures: those are skills, judged with the `skill-evaluation` skill.
 
 ## Procedure
 
-1. **Check for duplicates.** If the vault tools are available, run `search_agents` (read-only) with the candidate's work as keywords; if you have a shell, read the closest agent's prompt with `skillvolution get <id>`. Same work and the candidate adds nothing → `discard`. Same work with a real improvement → keep, as a full merged replacement of that agent (its id, `expected_version` = its version), never a second agent. A candidate that only restates what a generic agent does with a good task prompt → `discard`. Never call `install_agent`, `publish_agent`, `publish_skill` or `report_skill_outcome`.
+1. **Compare with the vault.** Call `compare_candidate` with `kind: agent` and the candidate exactly as given (id, description, tags, content). It returns no prompts, so there are no `bodies` and no `missing`: compare role, tools, and tier from each match's description and metadata. A match is resemblance, never a verdict by itself. If the tool is unavailable, judge from the comparison the dispatcher supplied. Never call `install_agent`, `publish_agent`, `publish_skill` or `report_skill_outcome`.
+
+   For each match ask: **would delegating to existing agent X have done the work this candidate is for?**
+   - Yes, and the candidate adds nothing → duplicate: discard.
+   - Yes, but it adds a limit, a contract field, a tool or tier the evidence supports → improvement: a full merged replacement of X (X's id, `expected_version` = X's version), never a second agent. Read X's prompt first, with `skillvolution get <id>` if you have a shell: a replacement written without it loses what X had. If you cannot read it, discard as `duplicate <id>` and name in the reason what X lacks.
+   - No (same area, but another role, output, or tier) → a different agent: judge it on the gates alone.
+
+   A candidate that only restates what a generic agent does with a good task prompt is `not worth keeping`.
 2. **Apply the hard gates.** Any gate that fails means `discard` — no score can rescue it:
    - **Bounded role**: one kind of work, named in the description and `## Role`, with what is out of scope. A "does anything" or "senior engineer" agent fails.
    - **No delegation**: nothing in the prompt tells the agent to spawn, call, or hand work to another agent or subagent (`Agent`, `Task`, `task`, `subagent`, `run_subagent`, "ask another agent"); `tools` is declared, because leaving it out grants every tool and leaves delegation allowed in the generated file.
@@ -57,9 +64,10 @@ Reply with exactly this shape and nothing before it:
 ```text
 <keep global | keep project | discard>
 <one-line reason, at most 250 characters, naming the deciding gate or score>
+<new | improves <id> | duplicate <id> | not worth keeping>
 ```
 
-For a keep verdict, follow with the final fields to publish (leave out `effort` and `skills` when unset):
+Keep means `new` or `improves <id>`; discard means `duplicate <id>` or `not worth keeping`. For a keep verdict, follow with the final fields to publish (leave out `effort` and `skills` when unset):
 
 ```text
 id: <id>
@@ -70,26 +78,28 @@ effort: <effort>
 tools: <read, shell>
 skills: <skill-one, skill-two>
 expected_version: <n>
+compared_with: <every id compared, comma separated, or none>
 content:
 <full markdown prompt>
 ```
 
-The first line must be the bare verdict — no bold, no quotes, no trailing punctuation — because the dispatching agent passes it verbatim as `verdict`, and the second line verbatim as `verdict_reason`.
+The first line must be the bare verdict — no bold, no quotes, no trailing punctuation — because the dispatching agent passes it verbatim as `verdict`, and the second line verbatim as `verdict_reason`; `compared_with` is passed on as given.
 
 ## Reviewing an existing agent
 
 When an agent collects failed reports, read the failure notes and the current prompt:
-- If the notes point at a wrong step, a missing limit, a contract field the orchestrator could not use, or a tier too low for the work, and a later note or the evidence confirms the fix, return a merged replacement (same id, `expected_version` = current version) with that fixed.
-- If the agent's work no longer exists or the notes contradict each other with no confirmed fix, recommend `skillvolution deprecate <id>` to the human and return `discard`.
+- If the notes point at a wrong step, a missing limit, a contract field the orchestrator could not use, or a tier too low for the work, and a later note or the evidence confirms the fix, return a merged replacement (same id, `expected_version` = current version) with that fixed; third line `improves <id>`.
+- If the agent's work no longer exists or the notes contradict each other with no confirmed fix, recommend `skillvolution deprecate <id>` to the human and return `discard` with third line `not worth keeping`.
 
 ## Pitfalls
 
+- Treating a resemblance as a duplicate, or a real improvement as one. Ask the deciding question.
 - Being generous. A vault full of overlapping agents makes the orchestrator's choice worse, not better; a good task prompt to a generic agent beats a weak specialist.
 - Granting tools "just in case". Every extra tool widens what a delegated agent can break, and an omitted `tools` list also lets it delegate in turn.
 - A high tier by default. It costs more on every delegation; pick the lowest tier that the evidenced work needed.
-- An output contract the orchestrator cannot check ("report back", "explain your changes"): it forces the orchestrator to redo the work to trust it.
 - Discarding a sound agent for bad wording — rewrite it instead (step 4); inventing steps or capabilities to make a thin candidate look complete.
+- An output contract the orchestrator cannot check ("report back", "explain your changes"): it forces the orchestrator to redo the work to trust it.
 
 ## Verification
 
-Your answer is correct when: the first line is exactly `keep global`, `keep project`, or `discard`; the second line is a single line under 250 characters; and, for a keep, every field above satisfies the publish constraints in step 6, `tools` is declared, and the content has `## Output contract` with the other agent headings in order.
+Your answer is correct when: the first line is exactly `keep global`, `keep project`, or `discard`; the second line is a single line under 250 characters; the third is `new`, `improves <id>`, `duplicate <id>`, or `not worth keeping`, consistent with the verdict; and, for a keep, `compared_with` lists every id you compared, every field above satisfies the publish constraints in step 6, `tools` is declared, and the content has `## Output contract` with the other agent headings in order.

@@ -164,7 +164,16 @@ See [docs/cli.md#agents](cli.md#agents) and
 
 ## Publishing a skill manually
 
-Agents publish after an evaluation. When you publish a skill yourself, you act as the
+Agents publish after an evaluation. The evaluator, a fresh subagent, first calls
+`compare_candidate` to see which vault entries resemble the candidate, then asks of each
+whether following it would have prevented the problem the lesson solves: a duplicate is
+discarded, an improvement replaces that skill as its next version, and anything else is judged
+alone. Similarity is the mean of the cosine of description and tags and of the start of the
+body, with a threshold of 0.859, measured on 94 real skills rewritten in English and Spanish
+(94 of 94 origins found on the half that did not choose the threshold; on average 1.3 of
+the 93 other skills also pass). Known limit: the rewrites were written by a model that had read
+the original, so an independent rediscovery may score lower. Without System 1 the comparison
+is lexical. `publish_skill` refuses a new id whose best match was not compared. When you publish a skill yourself, you act as the
 evaluator. Write a `SKILL.md`:
 
 ```markdown

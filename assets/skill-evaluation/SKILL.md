@@ -2,7 +2,7 @@
 name: skill-evaluation
 description: Use when judging whether a candidate lesson deserves to become a shared Skillvolution vault skill (keep global, keep project, or discard), when reviewing or rewriting an existing vault skill, or when a vault skill keeps collecting failed reports. Gives the quality rubric, the hard gates, and the exact verdict format publish_skill expects.
 ---
-<!-- skillvolution-managed:skill-evaluation:v2 -->
+<!-- skillvolution-managed:skill-evaluation:v3 -->
 # Skill evaluation
 
 A vault skill is a procedure another agent will follow without knowing you. It earns its place only if following it is faster and safer than working the problem out again. Your job is to keep the vault small and sharp: most candidates should be discarded, and the ones you keep should leave your hands better written than they arrived.
@@ -11,13 +11,18 @@ You are usually a fresh subagent handed only a candidate. Judge the text in fron
 
 ## When to use
 
-- A dispatching agent sends you a candidate (id, description, tags, content, evidence), possibly with the closest existing vault skill.
+- A dispatching agent sends you a candidate (id, description, tags, content, evidence), possibly with a comparison against the vault.
 - You are asked to review, merge, or rewrite an existing vault skill.
 - A skill's current version has more `failed` than `helped` reports and someone asks whether to revise or deprecate it.
 
 ## Procedure
 
-1. **Check for duplicates.** If the closest existing skill was supplied, compare situations, not wording. Same situation and the candidate adds nothing new → `discard`. Same situation with a real new step, pitfall, or fix → keep, as a full merged replacement of that skill (its id, `expected_version` = its version), never a second skill. If the vault tools are available, you may run `search_skills` and `get_skill` (read-only) yourself; otherwise judge from what you were given. Never call `publish_skill` or `report_skill_outcome`.
+1. **Compare with the vault.** Call `compare_candidate` with the candidate exactly as given (id, description, tags, content). Call it again with `bodies` for every match that could be the same lesson and read them. A match is resemblance, never a verdict by itself. If the tool is unavailable, judge from the comparison the dispatcher supplied. Do not use `get_skill` for this: it counts as a load that must be reported. Never call `publish_skill` or `report_skill_outcome`.
+
+   For each match ask: **would following existing skill X have prevented the problem this lesson solves?**
+   - Yes, and the lesson adds nothing → duplicate: discard.
+   - Yes, but it adds a step, case, fix, or caveat the evidence supports → improvement: a full merged replacement of X (X's id, `expected_version` = X's version), never a second skill. Then call `compare_candidate` again with the merged text, X's id, and `bodies: [X]`: each item in X's `missing` is restored, or its removal justified in one clause. Merging must not lose X's specifics.
+   - No (same symptom or technology, but another cause or fix) → a different lesson: judge it on the gates alone.
 2. **Apply the hard gates.** Any gate that fails means `discard` — no score can rescue it:
    - **Verified**: the evidence names something actually observed — an error message, a command and its outcome, a passing test. "Should work", "probably", or a procedure with no observed result fails.
    - **Non-obvious**: an experienced engineer reading the official docs would not already do this. Restating documentation, language basics, or generic advice ("read the logs", "check the version") fails.
@@ -65,35 +70,38 @@ Reply with exactly this shape and nothing before it:
 ```text
 <keep global | keep project | discard>
 <one-line reason, at most 250 characters, naming the deciding gate or score>
+<new | improves <id> | duplicate <id> | not worth keeping>
 ```
 
-For a keep verdict, follow with the final fields to publish:
+Keep means `new` or `improves <id>`; discard means `duplicate <id>` or `not worth keeping`. For a keep verdict, follow with the final fields to publish:
 
 ```text
 id: <id>
 description: <one line>
 tags: <tag-one, tag-two>
 expected_version: <n>
+compared_with: <every id compared, comma separated, or none>
 content:
 <full markdown body>
 ```
 
-The first line must be the bare verdict — no bold, no quotes, no trailing punctuation — because the dispatching agent passes it verbatim as `verdict`, and the second line verbatim as `verdict_reason`.
+The first line must be the bare verdict — no bold, no quotes, no trailing punctuation — because the dispatching agent passes it verbatim as `verdict`, and the second line verbatim as `verdict_reason`; `compared_with` is passed on as given.
 
 ## Reviewing an existing skill
 
 When a skill collects failed reports, read the failure notes and the current body:
-- If the notes point at a wrong or missing step that a later note or the evidence confirms, return a merged replacement (same id, `expected_version` = current version) with that step fixed and the failure recorded under Pitfalls.
-- If the skill's situation no longer exists (tool removed, behavior fixed upstream) or the notes contradict each other with no confirmed fix, recommend `skillvolution deprecate <id>` to the human and return `discard`.
+- If the notes point at a wrong or missing step that a later note or the evidence confirms, return a merged replacement (same id, `expected_version` = current version) with that step fixed and the failure recorded under Pitfalls; third line `improves <id>`.
+- If the skill's situation no longer exists (tool removed, behavior fixed upstream) or the notes contradict each other with no confirmed fix, recommend `skillvolution deprecate <id>` to the human and return `discard` with third line `not worth keeping`.
 
 ## Pitfalls
 
 - Being generous. The evaluator exists because the agent that did the work is biased toward keeping it; a vault full of weak skills is noise that buries the good ones and teaches agents to ignore it.
+- Keeping a near-duplicate under a new id, or discarding a real improvement as a duplicate. Ask the deciding question; two skills for one situation split outcomes, but an existing skill's gap is worth fixing in place.
 - Discarding a good lesson for bad wording — rewrite it instead (step 4).
 - Inventing steps to make a thin candidate look complete. If the evidence does not support it, it does not go in.
-- Keeping a near-duplicate under a new id. Two skills for one situation split outcomes and confuse search; merge into the existing id.
+- Treating a high similarity as the answer, or dropping X's commands when merging (check `missing`).
 - A description that summarizes the fix instead of naming the trigger. Agents find skills by their symptom ("`database is locked` during `cargo test`"), not by the answer.
 
 ## Verification
 
-Your answer is correct when: the first line is exactly `keep global`, `keep project`, or `discard`; the second line is a single line under 250 characters; and, for a keep, every field above satisfies the publish constraints in step 6 and the content has the four headings in order.
+Your answer is correct when: the first line is exactly `keep global`, `keep project`, or `discard`; the second line is a single line under 250 characters; the third is `new`, `improves <id>`, `duplicate <id>`, or `not worth keeping`, consistent with the verdict; and, for a keep, `compared_with` lists every id you compared, every field above satisfies the publish constraints in step 6 and the content has the four headings in order.

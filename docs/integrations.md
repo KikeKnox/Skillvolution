@@ -143,7 +143,8 @@ both files existing is an error):
     "skillvolution_search_agents": "allow",
     "skillvolution_install_agent": "allow",
     "skillvolution_list_models": "allow",
-    "skillvolution_publish_agent": "allow"
+    "skillvolution_publish_agent": "allow",
+    "skillvolution_compare_candidate": "allow"
   }
 }
 ```
@@ -181,7 +182,7 @@ reminder that fires through `hook reminder`, both fire and forget.
 
 **`setup --remove`**: deletes the four skill files and the plugin (and emptied skill
 directories; a skill file without its marker is skipped with a note), strips the `mcp`
-entry, the nine `skillvolution_*` grants, `task` if setup set it, and the
+entry, the ten `skillvolution_*` grants, `task` if setup set it, and the
 AGENTS.md block.
 
 ## Devin CLI
