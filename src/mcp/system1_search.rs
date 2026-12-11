@@ -213,7 +213,8 @@ impl Server {
 /// is still filling the vectors; `None` when it cannot answer by `deadline`. A connection that
 /// breaks (the daemon died since the connection was made) is replaced once, when time is
 /// left, by a new one to `vault` (starting the daemon if needed), and the same request is
-/// asked again; if that fails too the slot is emptied.
+/// asked again once the new daemon's model is loaded (waiting for it until `deadline`); if
+/// that fails too the slot is emptied.
 pub(super) fn ask_scores(
     slot: &mut Option<Client>,
     vault: Option<&Path>,
@@ -241,6 +242,17 @@ pub(super) fn ask_scores(
                 }
                 reconnected = true;
                 *slot = Client::connect_or_spawn(vault?, left).ok();
+                // A daemon just started is still loading its model, and would refuse the
+                // request: wait for it as `system1_ready` does. A connection that is not
+                // ready by the deadline is kept, so the daemon stays alive for the next one.
+                match slot.as_mut()?.wait_ready(deadline) {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(_) => {
+                        *slot = None;
+                        return None;
+                    }
+                }
             }
         }
     }

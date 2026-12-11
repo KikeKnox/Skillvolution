@@ -376,6 +376,49 @@ fn a_request_after_the_daemon_was_killed_reconnects_and_still_uses_system1() {
     assert_eq!(system1_common::daemons(&setup.home).len(), 1);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_after_the_daemon_was_killed_waits_for_the_new_daemons_model() {
+    let setup = setup_with_four_skills();
+    let mut mcp = setup.serve_with_model_loading_for(Duration::from_millis(800));
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert_eq!(
+        mcp.call("search_skills", json!({"query": RUST_QUERY}))["engine"],
+        "system1"
+    );
+
+    let daemons = system1_common::daemons(&setup.home);
+    assert_eq!(daemons.len(), 1, "{daemons:?}");
+    let killed = std::process::Command::new("kill")
+        .arg("-9")
+        .arg(daemons[0].0.to_string())
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !system1_common::daemons(&setup.home).is_empty() {
+        assert!(Instant::now() < deadline, "the daemon survived SIGKILL");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Killed, it could not remove its socket file: the next start must take it over.
+    assert!(setup.home.system1_dir().join("system1.sock").exists());
+
+    // The new daemon needs 800 ms to load its model, as the real one needs about 1 s: the
+    // request waits for it within its 2 s budget instead of answering lexically.
+    // The cached ready flag is stale and the first write fails: the request reconnects once,
+    // starting the daemon again, and still answers from System 1.
+    let page = mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    assert_eq!(page["engine"], "system1");
+    assert!(
+        page["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("score").is_some())
+    );
+    assert_eq!(system1_common::daemons(&setup.home).len(), 1);
+}
+
 #[test]
 fn the_first_search_after_the_model_loaded_uses_system1() {
     // The server connects at start, while the daemon's model is still loading.

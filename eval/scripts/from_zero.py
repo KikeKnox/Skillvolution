@@ -14,6 +14,7 @@ import signal
 import sqlite3
 import statistics
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -67,10 +68,10 @@ class Mcp:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--work", default="/tmp/claude-1000/s/364226522566/scratchpad/fz")
+    ap.add_argument("--work", default=None, help="default: a fresh temp dir")
     ap.add_argument("--skip-build", action="store_true")
     a = ap.parse_args()
-    work = Path(a.work)
+    work = Path(a.work or tempfile.mkdtemp(prefix="sv-from-zero-"))
     shutil.rmtree(work, ignore_errors=True)
     home, repo = work / "h", work / "r"
     for d in (home, repo, home / "c", home / "d", home / "k", home / "s", home / "x"):
