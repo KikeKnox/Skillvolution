@@ -371,6 +371,7 @@ fn grants_subagent_and_vault_permissions_without_touching_existing_rules() {
         "skillvolution_install_agent",
         "skillvolution_list_models",
         "skillvolution_publish_agent",
+        "skillvolution_compare_candidate",
     ] {
         assert_eq!(oc["permission"][tool], "allow", "{tool}");
     }

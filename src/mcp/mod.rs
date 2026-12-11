@@ -1,3 +1,5 @@
+mod compare;
+pub use compare::{Candidate, Match, Resemblance, resembling};
 mod dispatch;
 mod system1_search;
 mod tools;
@@ -96,6 +98,9 @@ struct PublishArgs {
     verdict_reason: String,
     #[serde(default)]
     replaces_proven: bool,
+    /// The vault entries the evaluator compared this candidate with.
+    #[serde(default)]
+    compared_with: Vec<String>,
 }
 
 /// `publish_agent`'s arguments: `publish_skill`'s plus the agent's metadata.
@@ -120,6 +125,8 @@ struct PublishAgentArgs {
     verdict_reason: String,
     #[serde(default)]
     replaces_proven: bool,
+    #[serde(default)]
+    compared_with: Vec<String>,
 }
 
 impl PublishAgentArgs {
@@ -143,6 +150,7 @@ impl PublishAgentArgs {
             verdict: self.verdict,
             verdict_reason: self.verdict_reason,
             replaces_proven: self.replaces_proven,
+            compared_with: self.compared_with,
         };
         (args, meta)
     }

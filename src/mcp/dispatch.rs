@@ -1,3 +1,4 @@
+use super::compare::CompareArgs;
 use super::tools::tools;
 use super::{
     GetArgs, InstallArgs, ModelsArgs, OutcomeArgs, PublishAgentArgs, PublishArgs, SearchArgs,
@@ -10,6 +11,7 @@ use crate::vault::{
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use skillvolution_system1::protocol::Kind;
 
 /// A tool call can fail two different ways: a malformed request the client
 /// sent (unknown tool, missing `name`) is a JSON-RPC protocol error, while a
@@ -193,6 +195,10 @@ impl Server {
                 let since = args.since.as_deref().unwrap_or(DEFAULT_SINCE);
                 Ok(serde_json::to_value(self.vault.usage_report(since)?)?)
             }
+            "compare_candidate" => {
+                let args: CompareArgs = serde_json::from_value(arguments).map_err(parse_error)?;
+                Ok(self.compare_candidate(&args)?)
+            }
             "publish_skill" => {
                 let args: PublishArgs = serde_json::from_value(arguments).map_err(parse_error)?;
                 Ok(self.publish(&args, None)?)
@@ -253,7 +259,8 @@ impl Server {
         args: &PublishArgs,
         meta: Option<&AgentMeta>,
     ) -> Result<crate::vault::Revision> {
-        let project = self.project.as_deref();
+        let project = self.project.clone();
+        let project = project.as_deref();
         let scope = match args.scope.as_deref() {
             None | Some("global") => None,
             Some("project") => Some(project.context(
@@ -290,6 +297,14 @@ impl Server {
             verdict_reason: &args.verdict_reason,
             replaces_proven: args.replaces_proven,
         };
+        // Field errors first, then the comparison, so neither hides the other.
+        self.vault.check_proposal(&proposal, meta)?;
+        let kind = if meta.is_some() {
+            Kind::Agent
+        } else {
+            Kind::Skill
+        };
+        self.check_compared(args, kind, &args.compared_with)?;
         match meta {
             Some(meta) => self.vault.propose_agent(&proposal, meta),
             None => self.vault.propose(&proposal),

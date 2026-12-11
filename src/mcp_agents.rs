@@ -58,8 +58,22 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
     if let Some(kind) = without_subagents(scope) {
         return Ok(no_subagents_answer(kind, "lexical"));
     }
+    let hits = lexical_matches(vault, scope.project, query)?
+        .into_iter()
+        .map(|agent| (None, agent))
+        .collect();
+    page(vault, scope, hits, limit, offset, "lexical")
+}
+
+/// The agents visible from `project` whose id, description or tier match a word of `query`
+/// (all of them for an empty query), best match first.
+pub fn lexical_matches(
+    vault: &Vault,
+    project: Option<&str>,
+    query: &str,
+) -> Result<Vec<agents::Agent>> {
     let ids: Vec<String> = vault
-        .all_visible(scope.project, "agent")?
+        .all_visible(project, "agent")?
         .into_iter()
         .map(|agent| agent.id)
         .collect();
@@ -70,7 +84,7 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
         .collect();
     let mut hits = Vec::new();
     for id in ids {
-        let Ok(agent) = agents::resolve(vault, &id, scope.project) else {
+        let Ok(agent) = agents::resolve(vault, &id, project) else {
             continue;
         };
         let text = format!("{} {} {}", agent.id, agent.description, agent.meta.tier).to_lowercase();
@@ -81,8 +95,7 @@ pub fn search(vault: &Vault, scope: &Scope, query: &str, limit: i64, offset: i64
     }
     // Stable: equal scores keep vault order.
     hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let hits = hits.into_iter().map(|(_, agent)| (None, agent)).collect();
-    page(vault, scope, hits, limit, offset, "lexical")
+    Ok(hits.into_iter().map(|(_, agent)| agent).collect())
 }
 
 /// The vault agents System 1 scored (`scores`: id and score, already filtered and best

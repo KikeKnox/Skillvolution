@@ -136,7 +136,8 @@ fn tools_list_exposes_the_four_tools() {
             "search_agents",
             "install_agent",
             "list_models",
-            "publish_agent"
+            "publish_agent",
+            "compare_candidate"
         ]
     );
 }

@@ -41,6 +41,32 @@ impl Setup {
         vault.propose(&draft.proposal()).unwrap();
     }
 
+    /// A skill visible only from `project`.
+    fn skill_in(&self, id: &str, text: &str, project: &str) {
+        let mut vault = Vault::open(&self.db).unwrap();
+        let draft = Draft::new(id)
+            .description(text)
+            .content(text)
+            .scope(project);
+        vault.propose(&draft.proposal()).unwrap();
+    }
+
+    /// An agent whose prompt is made of `text`, so that agents with other texts differ.
+    fn agent_of(&self, id: &str, text: &str) {
+        let mut vault = Vault::open(&self.db).unwrap();
+        let meta = AgentMeta {
+            role: "subagent".into(),
+            tier: "mid".into(),
+            effort: None,
+            tools: Some(vec!["read".into()]),
+            skills: vec![],
+        };
+        let draft = Draft::new(id)
+            .description(text)
+            .raw_content(&agent_body(text));
+        vault.propose_agent(&draft.proposal(), &meta).unwrap();
+    }
+
     fn agent(&self, id: &str, text: &str) {
         let mut vault = Vault::open(&self.db).unwrap();
         let meta = AgentMeta {
@@ -114,6 +140,14 @@ impl Mcp {
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(result["isError"], false, "{text}");
         serde_json::from_str(text).unwrap()
+    }
+
+    /// The message of a tool call that failed; panics if it succeeded.
+    fn refused(&mut self, tool: &str, arguments: Value) -> String {
+        let response = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let result = &response["result"];
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
     }
 
     fn tool(&mut self, name: &str) -> Value {
@@ -561,4 +595,414 @@ fn a_search_right_after_publish_waits_for_the_backfill_and_scores() {
         ids(&page, "skills"),
         ["full-match", "just-published", "three-words", "two-words"]
     );
+}
+
+// --- compare_candidate and the check at publish -------------------------------------
+
+fn agent_body(text: &str) -> String {
+    format!("## Role\n{text}\n## Output contract\nA list of findings.\n")
+}
+
+/// `compare_candidate` arguments for a skill whose description and body are `text`.
+fn candidate(id: &str, text: &str) -> Value {
+    json!({"id": id, "description": text, "content": support::sectioned(text)})
+}
+
+/// `publish_skill` arguments for a new skill made of `text`.
+fn new_skill(id: &str, text: &str) -> Value {
+    json!({
+        "id": id, "description": text, "content": support::sectioned(text), "evidence": "e",
+        "expected_version": 0, "verdict": "keep global", "verdict_reason": "r"
+    })
+}
+
+fn new_agent(id: &str, text: &str) -> Value {
+    json!({
+        "id": id, "description": text, "tier": "mid", "tools": ["read"],
+        "content": agent_body(text), "evidence": "e", "expected_version": 0,
+        "verdict": "keep global", "verdict_reason": "r"
+    })
+}
+
+fn match_ids(result: &Value) -> Vec<String> {
+    ids(result, "matches")
+}
+
+#[test]
+fn compare_lists_a_near_copy_and_not_an_unrelated_skill() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    setup.skill("pasta-recipe", "cooking pasta bread");
+    let mut mcp = setup.serve();
+
+    let result = mcp.call("compare_candidate", candidate("new-lesson", RUST_QUERY));
+    assert_eq!(result["engine"], "system1");
+    assert_eq!(match_ids(&result), ["rust-async"]);
+    assert_eq!(result["matches"][0]["version"], 1);
+    assert_eq!(result["matches"][0]["description"], RUST_QUERY);
+    assert_eq!(result["matches"][0]["similarity"], 1.0);
+    assert!(result.get("bodies").is_none());
+}
+
+#[test]
+fn compare_lists_every_similar_skill_without_a_cap() {
+    let setup = Setup::new(true);
+    for n in 0..7 {
+        setup.skill(&format!("copy-{n}"), RUST_QUERY);
+    }
+    setup.skill("pasta-recipe", "cooking pasta bread");
+    let mut mcp = setup.serve();
+
+    let result = mcp.call("compare_candidate", candidate("new-lesson", RUST_QUERY));
+    assert_eq!(match_ids(&result).len(), 7);
+}
+
+#[test]
+fn compare_always_lists_the_entry_with_the_candidates_own_id() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    setup.skill("own-id", "cooking pasta bread");
+    let mut mcp = setup.serve();
+
+    let result = mcp.call("compare_candidate", candidate("own-id", RUST_QUERY));
+    assert_eq!(match_ids(&result), ["rust-async", "own-id"]);
+    let own = result["matches"][1]["similarity"].as_f64().unwrap();
+    assert!(own < 0.859, "{own}");
+}
+
+#[test]
+fn compare_only_sees_what_the_project_can_see() {
+    let setup = Setup::new(true);
+    setup.skill_in("mine", RUST_QUERY, "proj");
+    setup.skill_in("theirs", RUST_QUERY, "other");
+    let mut mcp = setup.serve();
+
+    let result = mcp.call("compare_candidate", candidate("new-lesson", RUST_QUERY));
+    assert_eq!(match_ids(&result), ["mine"]);
+    let refused = mcp.refused(
+        "compare_candidate",
+        json!({"id": "x", "description": "d", "content": "c", "bodies": ["theirs"]}),
+    );
+    assert!(refused.contains("theirs"), "{refused}");
+}
+
+#[test]
+fn compare_lists_agents_for_kind_agent_only() {
+    let setup = Setup::new(true);
+    setup.agent_of("reviewer-one", "reviews rust diffs for races");
+    setup.agent_of("writer-one", "drafts changelog entries");
+    setup.skill("skill-one", "reviews rust diffs for races");
+    let mut mcp = setup.serve();
+
+    let mut args = new_agent("reviewer-two", "reviews rust diffs for races");
+    args["kind"] = json!("agent");
+    args["content"] = json!(agent_body("reviews rust diffs for races"));
+    args.as_object_mut()
+        .unwrap()
+        .retain(|key, _| ["kind", "id", "description", "content"].contains(&key.as_str()));
+    let result = mcp.call("compare_candidate", args);
+    assert_eq!(result["engine"], "system1");
+    assert_eq!(match_ids(&result), ["reviewer-one"]);
+}
+
+#[test]
+fn compare_is_lexical_without_system1() {
+    let setup = Setup::new(false);
+    setup.skill("tokio-runtime", "rust async runtime tokio executor");
+    setup.skill("pasta-recipe", "cooking pasta bread");
+    let mut mcp = setup.serve();
+
+    let text = "rust async runtime tokio executor";
+    let result = mcp.call("compare_candidate", candidate("new-lesson", text));
+    assert_eq!(result["engine"], "lexical");
+    assert_eq!(match_ids(&result), ["tokio-runtime"]);
+    assert!(result["matches"][0].get("similarity").is_none());
+}
+
+#[test]
+fn compare_lists_the_own_id_lexically_too() {
+    let setup = Setup::new(false);
+    setup.skill("pasta-recipe", "cooking pasta bread");
+    let mut mcp = setup.serve();
+
+    let result = mcp.call("compare_candidate", candidate("pasta-recipe", RUST_QUERY));
+    assert_eq!(result["engine"], "lexical");
+    assert_eq!(match_ids(&result), ["pasta-recipe"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_is_lexical_when_the_vault_path_is_unusable() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut setup = Setup::new(true);
+    setup.db = setup
+        .home
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"vault-\xff.db"));
+    let text = "rust async runtime tokio executor";
+    setup.skill("tokio-runtime", text);
+    let mut mcp = setup.serve();
+
+    let result = mcp.call("compare_candidate", candidate("new-lesson", text));
+    assert_eq!(result["engine"], "lexical");
+    assert_eq!(match_ids(&result), ["tokio-runtime"]);
+}
+
+#[test]
+fn bodies_return_the_text_and_what_the_candidate_would_lose() {
+    let setup = Setup::new(true);
+    let existing = "Run `cargo test --locked` then `cargo fmt`.\n```sh\ncargo clippy\n```";
+    let mut vault = Vault::open(&setup.db).unwrap();
+    let draft = Draft::new("rust-async")
+        .description("Use when running cargo")
+        .content(existing);
+    vault.propose(&draft.proposal()).unwrap();
+    drop(vault);
+    let mut mcp = setup.serve();
+
+    let mut args = candidate("new-lesson", "Run `cargo test --locked` only");
+    args["bodies"] = json!(["rust-async"]);
+    let result = mcp.call("compare_candidate", args);
+    let body = &result["bodies"][0];
+    assert_eq!(body["id"], "rust-async");
+    assert_eq!(body["version"], 1);
+    assert!(body["content"].as_str().unwrap().contains("cargo clippy"));
+    assert_eq!(body["missing"], json!(["cargo fmt", "cargo clippy"]));
+
+    assert!(support::events(&setup.db, Some("load")).is_empty());
+    let conn = rusqlite::Connection::open(&setup.db).unwrap();
+    let loads: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loads", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(loads, 0);
+}
+
+#[test]
+fn bodies_refuse_agents_and_unknown_ids() {
+    let setup = Setup::new(true);
+    setup.agent_of("reviewer-one", "reviews rust diffs");
+    let mut mcp = setup.serve();
+
+    for id in ["reviewer-one", "no-such-skill"] {
+        let mut args = candidate("new-lesson", RUST_QUERY);
+        args["bodies"] = json!([id]);
+        let refused = mcp.refused("compare_candidate", args);
+        assert!(refused.contains(id), "{refused}");
+    }
+    // An agent's prompt is not in any answer.
+    let mut args = candidate("new-lesson", RUST_QUERY);
+    args["bodies"] = json!(["reviewer-one"]);
+    assert!(
+        !mcp.refused("compare_candidate", args)
+            .contains("Output contract")
+    );
+}
+
+#[test]
+fn compare_is_read_only_and_its_event_holds_nothing_of_the_candidate() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    let mut mcp = setup.serve();
+    assert_eq!(
+        mcp.tool("compare_candidate")["annotations"]["readOnlyHint"],
+        true
+    );
+
+    let marker = "zebramarker7731";
+    let text = format!("{RUST_QUERY} {marker}");
+    mcp.call("compare_candidate", candidate(marker, &text));
+    mcp.call("compare_candidate", candidate("other-id", RUST_QUERY));
+
+    let events = support::events(&setup.db, Some("compare"));
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[1].data,
+        json!({"engine": "system1", "kind": "skill", "ids": ["rust-async"]})
+    );
+    assert_eq!(events[1].subject, None);
+    for file in [
+        setup.db.clone(),
+        PathBuf::from(format!("{}-wal", setup.db.display())),
+    ] {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+            "{} holds the candidate",
+            file.display()
+        );
+    }
+    // The summaries still work with the new kind.
+    let status = setup
+        .home
+        .skillvolution()
+        .arg("--db")
+        .arg(&setup.db)
+        .args(["telemetry", "summary"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    assert!(
+        mcp.call("usage_report", json!({"history": true}))["events_by_kind"]
+            .to_string()
+            .contains("compare")
+    );
+}
+
+#[test]
+fn publish_refuses_a_new_skill_whose_best_match_was_not_compared() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    let mut mcp = setup.serve();
+
+    let refused = mcp.refused("publish_skill", new_skill("new-lesson", RUST_QUERY));
+    assert!(refused.contains("rust-async"), "{refused}");
+    assert!(refused.contains("compare_candidate"), "{refused}");
+    assert!(refused.contains("compared_with"), "{refused}");
+    let vault = Vault::open(&setup.db).unwrap();
+    assert_eq!(vault.published_version("new-lesson").unwrap(), 0);
+    let rejected = support::events(&setup.db, Some("publish_rejected"));
+    assert_eq!(rejected.len(), 1);
+
+    let mut other = new_skill("new-lesson", RUST_QUERY);
+    other["compared_with"] = json!(["something-else"]);
+    mcp.refused("publish_skill", other);
+
+    let mut named = new_skill("new-lesson", RUST_QUERY);
+    named["compared_with"] = json!(["rust-async"]);
+    let published = mcp.call("publish_skill", named);
+    assert_eq!(published["version"], 1);
+}
+
+#[test]
+fn publish_only_requires_the_single_best_match() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    setup.skill("close-copy", "rust async runtime tokio extra");
+    let mut mcp = setup.serve();
+
+    let mut args = new_skill("new-lesson", RUST_QUERY);
+    args["compared_with"] = json!(["rust-async"]);
+    assert_eq!(mcp.call("publish_skill", args)["version"], 1);
+}
+
+#[test]
+fn publish_does_not_check_a_new_version_or_an_empty_vault_or_a_dissimilar_skill() {
+    let setup = Setup::new(true);
+    let mut mcp = setup.serve();
+    // Nothing in the vault.
+    mcp.call("publish_skill", new_skill("twin-a", RUST_QUERY));
+    // Nothing similar.
+    mcp.call(
+        "publish_skill",
+        new_skill("pasta-recipe", "cooking pasta bread"),
+    );
+    // A new id that resembles twin-a is refused...
+    mcp.refused("publish_skill", new_skill("twin-b", RUST_QUERY));
+    let mut named = new_skill("twin-b", RUST_QUERY);
+    named["compared_with"] = json!(["twin-a"]);
+    mcp.call("publish_skill", named);
+    // ...but a new version of twin-a, which twin-b now resembles, is not checked.
+    let mut update = new_skill("twin-a", RUST_QUERY);
+    update["expected_version"] = json!(1);
+    assert_eq!(mcp.call("publish_skill", update)["version"], 2);
+}
+
+#[test]
+fn publish_agent_is_checked_like_publish_skill() {
+    let setup = Setup::new(true);
+    setup.agent_of("reviewer-one", "reviews rust diffs for races");
+    let mut mcp = setup.serve();
+
+    let refused = mcp.refused(
+        "publish_agent",
+        new_agent("reviewer-two", "reviews rust diffs for races"),
+    );
+    assert!(refused.contains("reviewer-one"), "{refused}");
+    let vault = Vault::open(&setup.db).unwrap();
+    assert_eq!(vault.published_version("reviewer-two").unwrap(), 0);
+
+    let mut named = new_agent("reviewer-two", "reviews rust diffs for races");
+    named["compared_with"] = json!(["reviewer-one"]);
+    assert_eq!(mcp.call("publish_agent", named)["version"], 1);
+
+    // A skill with the same words does not count for an agent.
+    setup.skill("skill-one", "writes changelog entries for releases");
+    mcp.call(
+        "publish_agent",
+        new_agent("writer-one", "writes changelog entries for releases"),
+    );
+}
+
+#[test]
+fn field_errors_still_come_before_the_comparison() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    let mut mcp = setup.serve();
+
+    let mut discard = new_skill("new-lesson", RUST_QUERY);
+    discard["verdict"] = json!("discard");
+    assert!(mcp.refused("publish_skill", discard).contains("discarded"));
+}
+
+fn skill_file(dir: &Path, id: &str, text: &str) -> PathBuf {
+    let file = dir.join(format!("{id}.md"));
+    std::fs::write(
+        &file,
+        format!(
+            "---\nname: {id}\ndescription: {text}\n---\n{}",
+            support::sectioned(text)
+        ),
+    )
+    .unwrap();
+    file
+}
+
+#[test]
+fn cli_publish_prints_what_the_file_resembles_and_publishes_anyway() {
+    let setup = Setup::new(true);
+    setup.skill("rust-async", RUST_QUERY);
+    let mut mcp = setup.serve();
+    // Waits for the daemon to fill the vault's vectors, which the CLI does not.
+    mcp.call("search_skills", json!({"query": RUST_QUERY}));
+    let file = skill_file(setup.home.path(), "new-copy", RUST_QUERY);
+
+    let output = setup
+        .home
+        .skillvolution()
+        .arg("--db")
+        .arg(&setup.db)
+        .arg("publish")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stdout.contains("Published new-copy v1"), "{stdout}");
+    assert!(
+        stderr.contains("rust-async v1 (similarity 1.000)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cli_publish_falls_back_to_lexical_and_never_fails_on_it() {
+    let setup = Setup::new(false);
+    let text = "rust async runtime tokio executor";
+    setup.skill("tokio-runtime", text);
+    let file = skill_file(setup.home.path(), "new-copy", text);
+
+    let output = setup
+        .home
+        .skillvolution()
+        .arg("--db")
+        .arg(&setup.db)
+        .arg("publish")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("tokio-runtime v1"), "{stderr}");
+    assert!(!stderr.contains("similarity"), "{stderr}");
 }

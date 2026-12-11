@@ -826,6 +826,8 @@ fn agent_candidate(id: &str) -> Value {
                     ## Limits\nNever edits files.\n",
         "evidence": "Observed: two delegations. Tried: a hand-written prompt. Result: both returned the contract.",
         "expected_version": 0,
+        // The sandbox's `reviewer` resembles any candidate lexically; it was compared.
+        "compared_with": ["reviewer"],
         "verdict": "keep global",
         "verdict_reason": "Bounded role, low tier fits, minimal tools, checkable contract"
     })

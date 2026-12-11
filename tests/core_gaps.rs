@@ -170,7 +170,8 @@ fn tools_list_returns_exactly_the_vault_tools_in_order() {
             "search_agents",
             "install_agent",
             "list_models",
-            "publish_agent"
+            "publish_agent",
+            "compare_candidate"
         ]
     );
 }

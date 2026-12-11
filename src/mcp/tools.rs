@@ -102,7 +102,8 @@ fn all_tools() -> Value {
                     "scope": {"type": "string", "enum": ["global", "project"], "default": "global", "description": "project when the lesson only applies to this repository"},
                     "verdict": {"type": "string", "enum": ["keep global", "keep project"], "description": "The fresh-context evaluator's verdict line, verbatim. A discard verdict must never be published."},
                     "verdict_reason": {"type": "string", "maxLength": 280, "description": "The evaluator's one-line reason for that verdict, verbatim"},
-                    "replaces_proven": {"type": "boolean", "default": false, "description": "Set true only when replacing a version with more helped than failed reports, after merging its content rather than rewriting it"}
+                    "replaces_proven": {"type": "boolean", "default": false, "description": "Set true only when replacing a version with more helped than failed reports, after merging its content rather than rewriting it"},
+                    "compared_with": {"type": "array", "items": {"type": "string", "maxLength": 64, "pattern": ID_PATTERN}, "description": "The vault entries the evaluator compared this candidate with (see compare_candidate); required for a new id when an existing entry resembles it"}
                 },
                 "required": ["id", "description", "content", "evidence", "expected_version", "verdict", "verdict_reason"],
                 "additionalProperties": false
@@ -183,12 +184,31 @@ fn all_tools() -> Value {
                     "scope": {"type": "string", "enum": ["global", "project"], "default": "global", "description": "project when the agent only applies to this repository"},
                     "verdict": {"type": "string", "enum": ["keep global", "keep project"], "description": "The fresh-context evaluator's verdict line, verbatim. A discard verdict must never be published."},
                     "verdict_reason": {"type": "string", "maxLength": 280, "description": "The evaluator's one-line reason for that verdict, verbatim"},
-                    "replaces_proven": {"type": "boolean", "default": false, "description": "Set true only when replacing a version with more helped than failed reports, after merging its content rather than rewriting it"}
+                    "replaces_proven": {"type": "boolean", "default": false, "description": "Set true only when replacing a version with more helped than failed reports, after merging its content rather than rewriting it"},
+                    "compared_with": {"type": "array", "items": {"type": "string", "maxLength": 64, "pattern": ID_PATTERN}, "description": "The vault entries the evaluator compared this candidate with (see compare_candidate); required for a new id when an existing entry resembles it"}
                 },
                 "required": ["id", "description", "tier", "tools", "content", "evidence", "expected_version", "verdict", "verdict_reason"],
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}
+        },
+        {
+            "name": "compare_candidate",
+            "description": "Lists the vault entries that resemble a candidate lesson (a skill, or an agent with kind agent), best first. The fresh evaluator calls it before its verdict, to judge the candidate against them: new, an improvement of one of them, or a duplicate. `engine` is `system1` (with each match's `similarity`) or `lexical` when the local model was unavailable. `bodies` takes skill ids and returns each one's full text and `missing`, the commands and code of that skill that the candidate would lose. Reading a body here is not loading it: no load is recorded. Agents' prompts are never returned. Nothing about the candidate is stored. A new id is only published when its best match was compared (`compared_with` of publish_skill and publish_agent).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["skill", "agent"], "default": "skill"},
+                    "id": {"type": "string", "maxLength": 64, "pattern": ID_PATTERN, "description": "The id the candidate would be published under"},
+                    "description": {"type": "string", "maxLength": 280, "description": "The candidate's description, as it would be published"},
+                    "tags": {"type": "array", "items": {"type": "string", "maxLength": 32, "pattern": ID_PATTERN}, "maxItems": 8},
+                    "content": {"type": "string", "maxLength": 65536, "description": "The candidate's full text, as it would be published"},
+                    "bodies": {"type": "array", "items": {"type": "string", "maxLength": 64, "pattern": ID_PATTERN}, "description": "Ids of visible skills whose full text and `missing` to return"}
+                },
+                "required": ["id", "description", "content"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": true}
         }
     ])
 }

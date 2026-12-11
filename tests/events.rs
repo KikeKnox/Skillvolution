@@ -105,7 +105,7 @@ fn mcp_calls_record_search_load_outcome_and_publish_events() {
                 json!({"id": "new-skill", "description": draft.proposal().description,
                        "content": draft.proposal().content, "evidence": "e",
                        "expected_version": 0, "verdict": "keep global",
-                       "verdict_reason": "r"}),
+                       "verdict_reason": "r", "compared_with": ["sqlite-busy-timeout"]}),
             ),
             (
                 "publish_skill",

@@ -15,7 +15,7 @@ use skillvolution_system1::protocol::{ItemRef, Kind};
 use std::collections::HashMap;
 use std::path::Path;
 use std::thread::sleep;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Connects to the daemon, starting it if needed; `None` when it does not come up in time.
 pub(super) fn connect(vault: &Path) -> Option<Client> {
@@ -175,7 +175,7 @@ impl Server {
     /// the connection. Otherwise only a broken connection is dropped (the next search opens
     /// another): one to a daemon still loading is kept, so the daemon stays alive and a
     /// later search finds it ready.
-    fn system1_ready(&mut self, deadline: Instant) -> bool {
+    pub(super) fn system1_ready(&mut self, deadline: Instant) -> bool {
         if !system1::is_enabled() {
             self.system1 = None;
             return false;
@@ -209,25 +209,38 @@ impl Server {
         kind: Kind,
         deadline: Instant,
     ) -> Option<Vec<(String, f64)>> {
-        let client = self.system1.as_mut()?;
-        let scores = loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match client.score(query, items, kind, left) {
-                Ok(Scored::Scores(scores)) => break scores,
-                // The daemon is filling the vectors, for instance of a skill published a
-                // moment ago: ask again while there is time.
-                Ok(Scored::NotReady) if Instant::now() + POLL + ANSWER_TIME < deadline => {
-                    sleep(POLL);
-                }
-                // Lexical this time, same connection next time.
-                Ok(Scored::NotReady | Scored::Refused) => return None,
-                Err(_) => {
-                    self.system1 = None;
-                    return None;
-                }
-            }
-        };
+        let scores = ask_scores(&mut self.system1, deadline, |client, left| {
+            client.score(query, items, kind, left)
+        })?;
         Some(score::matches(scores))
+    }
+}
+
+/// The scores `ask` gets from the daemon on the connection in `slot`, asking again while it
+/// is still filling the vectors; `None` when it cannot answer by `deadline`. A connection that
+/// breaks is dropped from `slot`.
+pub(super) fn ask_scores(
+    slot: &mut Option<Client>,
+    deadline: Instant,
+    mut ask: impl FnMut(&mut Client, Duration) -> Result<Scored>,
+) -> Option<Vec<(String, f32)>> {
+    let client = slot.as_mut()?;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match ask(client, left) {
+            Ok(Scored::Scores(scores)) => return Some(scores),
+            // The daemon is filling the vectors, for instance of a skill published a
+            // moment ago: ask again while there is time.
+            Ok(Scored::NotReady) if Instant::now() + POLL + ANSWER_TIME < deadline => {
+                sleep(POLL);
+            }
+            // Lexical this time, same connection next time.
+            Ok(Scored::NotReady | Scored::Refused) => return None,
+            Err(_) => {
+                *slot = None;
+                return None;
+            }
+        }
     }
 }
 

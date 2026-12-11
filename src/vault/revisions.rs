@@ -187,6 +187,64 @@ pub fn kind_conflict(id: &str, stored_kind: &str) -> String {
     format!("{id} already exists as {article} {stored_kind}; choose a different id")
 }
 
+/// `Vault::check_proposal`.
+fn check_proposal(proposal: &Proposal<'_>, meta: Option<&AgentMeta>) -> Result<()> {
+    let Proposal {
+        id,
+        description,
+        tags,
+        content,
+        evidence,
+        expected_version,
+        scope,
+        verdict,
+        verdict_reason,
+        ..
+    } = *proposal;
+    validate_id(id)?;
+    if meta.is_some()
+        && let Some(reason) = super::reserved_agent_id(id)
+    {
+        bail!("agent id {id} is reserved: {reason}");
+    }
+    validate_single_line("description", description, 280)?;
+    validate_tags(tags)?;
+    validate_text("content", content, 65_536)?;
+    match meta {
+        Some(meta) => validate_agent(content, meta)?,
+        None => validate_sections(content)?,
+    }
+    validate_text("evidence", evidence, 16_384)?;
+    validate_single_line("verdict_reason", verdict_reason, 280)?;
+    let verdict = verdict.trim().to_ascii_lowercase();
+    ensure!(
+        verdict != "discard",
+        "the evaluator discarded this candidate; do not publish it — tell the user the lesson was evaluated and dropped"
+    );
+    ensure!(
+        KEEP_VERDICTS.contains(&verdict.as_str()),
+        "verdict must be exactly {} — relay the evaluator's verdict line, do not paraphrase it",
+        KEEP_VERDICTS.join(" or ")
+    );
+    ensure!(
+        expected_version >= 0,
+        "expected_version must be nonnegative"
+    );
+    if let Some(scope) = scope {
+        validate_id(scope).context("invalid project scope")?;
+    }
+    ensure!(
+        (verdict == "keep project") == scope.is_some(),
+        "verdict {verdict} does not match scope {}; keep project requires scope project and keep global requires scope global",
+        scope.unwrap_or("global")
+    );
+    validate_no_secrets("description", description)?;
+    validate_no_secrets("content", content)?;
+    validate_no_secrets("evidence", evidence)?;
+    validate_no_secrets("verdict_reason", verdict_reason)?;
+    Ok(())
+}
+
 impl Vault {
     pub fn propose(&mut self, proposal: &Proposal<'_>) -> Result<Revision> {
         self.propose_entry(proposal, None)
@@ -197,6 +255,12 @@ impl Vault {
     /// id is a skill or an agent for good, fixed at its first publication.
     pub fn propose_agent(&mut self, proposal: &Proposal<'_>, meta: &AgentMeta) -> Result<Revision> {
         self.propose_entry(proposal, Some(meta))
+    }
+
+    /// Everything `propose` and `propose_agent` check of a proposal before looking at the
+    /// vault: the text fields, the verdict and the scope. Writes nothing.
+    pub fn check_proposal(&self, proposal: &Proposal<'_>, meta: Option<&AgentMeta>) -> Result<()> {
+        check_proposal(proposal, meta)
     }
 
     fn propose_entry(
@@ -216,49 +280,10 @@ impl Vault {
             verdict_reason,
             replaces_proven,
         } = *proposal;
-        validate_id(id)?;
-        if meta.is_some()
-            && let Some(reason) = super::reserved_agent_id(id)
-        {
-            bail!("agent id {id} is reserved: {reason}");
-        }
-        validate_single_line("description", description, 280)?;
-        validate_tags(tags)?;
-        validate_text("content", content, 65_536)?;
-        match meta {
-            Some(meta) => validate_agent(content, meta)?,
-            None => validate_sections(content)?,
-        }
+        check_proposal(proposal, meta)?;
         let kind = if meta.is_some() { "agent" } else { "skill" };
         let meta_json = meta.map(serde_json::to_string).transpose()?;
-        validate_text("evidence", evidence, 16_384)?;
-        validate_single_line("verdict_reason", verdict_reason, 280)?;
         let verdict = verdict.trim().to_ascii_lowercase();
-        ensure!(
-            verdict != "discard",
-            "the evaluator discarded this candidate; do not publish it — tell the user the lesson was evaluated and dropped"
-        );
-        ensure!(
-            KEEP_VERDICTS.contains(&verdict.as_str()),
-            "verdict must be exactly {} — relay the evaluator's verdict line, do not paraphrase it",
-            KEEP_VERDICTS.join(" or ")
-        );
-        ensure!(
-            expected_version >= 0,
-            "expected_version must be nonnegative"
-        );
-        if let Some(scope) = scope {
-            validate_id(scope).context("invalid project scope")?;
-        }
-        ensure!(
-            (verdict == "keep project") == scope.is_some(),
-            "verdict {verdict} does not match scope {}; keep project requires scope project and keep global requires scope global",
-            scope.unwrap_or("global")
-        );
-        validate_no_secrets("description", description)?;
-        validate_no_secrets("content", content)?;
-        validate_no_secrets("evidence", evidence)?;
-        validate_no_secrets("verdict_reason", verdict_reason)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

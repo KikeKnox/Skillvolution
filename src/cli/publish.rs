@@ -142,6 +142,17 @@ fn publish_file(
         );
     }
     let project_scope = project.as_deref();
+    if current == 0 {
+        print_resemblance(
+            vault,
+            project_scope,
+            &id,
+            &description,
+            &file.tags,
+            &file.content,
+            is_agent,
+        );
+    }
     let proposal = skillvolution::vault::Proposal {
         id: &id,
         description: &description,
@@ -169,6 +180,58 @@ fn publish_file(
         scope: project_scope.map_or("global", |_| "project"),
         agent: is_agent,
     }))
+}
+
+/// Prints to stderr the vault entries that resemble the file about to be published as a new
+/// id, so the person can judge; the publish is never refused for it. System 1 answers only when
+/// its daemon already runs (it is never started here); otherwise, or when anything fails, the
+/// lexical comparison does, or nothing is printed.
+fn print_resemblance(
+    vault: &Vault,
+    project: Option<&str>,
+    id: &str,
+    description: &str,
+    tags: &[String],
+    content: &str,
+    is_agent: bool,
+) {
+    use skillvolution::{mcp, system1};
+    let waits = system1::enabled_waits();
+    let mut client = waits.as_ref().and_then(|waits| {
+        let client = system1::Client::connect(vault.path()?, waits.hello).ok()?;
+        client.ready().then_some(client)
+    });
+    let deadline = waits.map(|waits| std::time::Instant::now() + waits.hook_score);
+    let candidate = mcp::Candidate {
+        kind: if is_agent {
+            skillvolution_system1::protocol::Kind::Agent
+        } else {
+            skillvolution_system1::protocol::Kind::Skill
+        },
+        id,
+        description,
+        tags,
+        content,
+    };
+    let system1 = deadline
+        .filter(|_| client.is_some())
+        .map(|at| (&mut client, at));
+    let Ok(found) = mcp::resembling(vault, project, &candidate, system1) else {
+        return;
+    };
+    if found.matches.is_empty() {
+        return;
+    }
+    eprintln!("{id} resembles existing vault entries:");
+    for entry in found.matches {
+        match entry.similarity {
+            Some(similarity) => eprintln!(
+                "  {} v{} (similarity {similarity:.3})",
+                entry.id, entry.version
+            ),
+            None => eprintln!("  {} v{}", entry.id, entry.version),
+        }
+    }
 }
 
 /// Records a `publish` event for a published file, or a `publish_rejected` one with
