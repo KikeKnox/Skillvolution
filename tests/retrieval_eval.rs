@@ -417,9 +417,9 @@ fn retrieval_benchmark() {
     // 0.04 and FP 0.188 -> 0. A metric
     // fails only when it is worse than its baseline by more than TOLERANCE
     // (EXTRA_TOLERANCE for extra suggestions), so the floors sit 0.05 below and the
-    // ceilings 0.05 above these numbers. The false-positive baselines are capped at
-    // 0.15 (es measures 0.188) so the ceiling never exceeds 0.20 and a regression
-    // towards the old 0.72 is caught. Tighten when retrieval improves; loosen one
+    // ceilings 0.05 above these numbers. Keep the false-positive baselines at 0.15
+    // or less, so the ceiling never exceeds 0.20 and a regression towards the old
+    // 0.72 is caught. Tighten when retrieval improves; loosen one
     // only with a written reason in the commit that does it.
     let mut violations = Vec::new();
     // group, recall@1, recall@3, MRR
