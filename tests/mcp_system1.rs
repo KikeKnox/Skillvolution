@@ -195,7 +195,7 @@ fn with_system1_the_tool_asks_for_a_description_and_allows_2000_chars() {
         let tool = mcp.tool(name);
         assert!(
             tool["description"].as_str().unwrap().contains(
-                "Describe what you are about to do in your next steps, with which technologies and which tools, in any language"
+                "Describe what you are about to do in your next steps, with which technologies and which tools, in English even if the user writes another language"
             ),
             "{name}"
         );

@@ -403,8 +403,9 @@ prompt; a prompt that was not searched (too few keywords, other language) record
 
 - The full session catalog (Cursor only) is the top 30 visible skills by `net`, then id.
 
-Agents are told to search with 2–5 English keywords (technology + action + symptom,
-plus the distinctive words of an error) even when the user writes in another language.
+Agents are told to write every query in English, even when the user writes in another
+language: 2–5 keywords (technology + action + symptom, plus the distinctive words of an
+error), or with System 1 a description of what they are about to do.
 Details: [docs/architecture.md#search-ranking](architecture.md#search-ranking) and
 [#prompt-hook](architecture.md#prompt-hook).
 

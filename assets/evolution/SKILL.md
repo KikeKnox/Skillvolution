@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, whenever a "vault skills matching this request" suggestion appears, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v19 -->
+<!-- skillvolution-managed:evolution:v20 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -14,7 +14,7 @@ Three companion skills handle the parts of the loop that need more depth:
 
 ## 1. Retrieve (before non-trivial work)
 
-1. If the context holds a "Skillvolution: vault skills matching this request" suggestion, start there: it was matched against the request's own words. Otherwise scan the session catalog if the session has one, and run `search_skills` 1-3 times, writing `query` the way the tool's own description asks. With the local model (System 1) that is what you are about to do, with which technologies and tools, in any language; when it asks for keywords, 2-5 English ones (technology + action + symptom, plus the key words of any error message, e.g. `sqlite migration locked`) even if the user writes another language. If nothing fits, retry once or twice with a reformulation (synonyms, the tool's name, the error's distinctive words) before concluding none matched. Skip trivial tasks.
+1. If the context holds a "Skillvolution: vault skills matching this request" suggestion, start there: it was matched against the request's own words. Otherwise scan the session catalog if the session has one, and run `search_skills` 1-3 times, writing `query` the way the tool's own description asks. With the local model (System 1) that is what you are about to do, with which technologies and tools; when it asks for keywords, 2-5 of them (technology + action + symptom, plus the key words of any error message, e.g. `sqlite migration locked`). Always write the query in English, even if the user writes another language. If nothing fits, retry once or twice with a reformulation (synonyms, the tool's name, the error's distinctive words) before concluding none matched. Skip trivial tasks.
 2. Call `get_skill` for clear matches — reading the body is cheap, and a skill only improves if someone applies it and reports back. Prefer skills with more helped than failed outcomes.
 3. State in one line which skill (id and version) you are applying, or that none matched.
 4. Mid-task, when you hit something you don't know how to do, switch to the `skill-acquisition` skill instead of guessing; it searches the vault again with the specific gap.
@@ -137,7 +137,7 @@ Call `publish_skill` with id, description, tags, content, scope, `evidence`, `ex
 
 Vault agents are subagents with a bounded role, a tier (`high`, `mid`, `low`) and an output contract. Their prompt runs only inside the subagent: no tool returns it and `get_skill` refuses agents, so never load or paste an agent's prompt yourself.
 
-1. Before delegating non-trivial work, call `search_agents`, writing `query` the way the tool's description asks (with System 1, what you are about to delegate, with which technologies and tools, in any language; when it asks for keywords, 2-5 English ones, e.g. `review diff`). It lists the vault agents, with `installed` and `outdated`. Prefer a vault agent whose description fits; if none does, delegate to your client's own generic agents.
+1. Before delegating non-trivial work, call `search_agents`, writing `query` the way the tool's description asks (with System 1, what you are about to delegate, with which technologies and tools; when it asks for keywords, 2-5 of them, e.g. `review diff`), always in English even if the user writes another language. It lists the vault agents, with `installed` and `outdated`. Prefer a vault agent whose description fits; if none does, delegate to your client's own generic agents.
 2. If the match is `installed: no` or `outdated: true`, call `install_agent` with its id. It returns how to delegate to it (tool and name) and whether the client must restart to see it; if it must, tell the user and delegate to an installed agent meanwhile.
 3. Call `list_models` for the agent's tier. Where `per_call` says how to pass a model, pass the first one (or a better fit) when delegating; where it says the client cannot take one, the model is fixed in the file — to change it, `install_agent` again with `model`.
 4. Delegate by the returned name with a self-contained task; the agent already has its procedure and output contract.

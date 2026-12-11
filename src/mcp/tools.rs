@@ -6,7 +6,7 @@ use skillvolution_system1::protocol::THRESHOLD;
 const ID_PATTERN: &str = "^[a-z0-9]+(-[a-z0-9]+)*$";
 
 /// What the agent is asked to write as `query` when System 1 ranks the results.
-const SYSTEM1_ASK: &str = "Describe what you are about to do in your next steps, with which technologies and which tools, in any language";
+const SYSTEM1_ASK: &str = "Describe what you are about to do in your next steps, with which technologies and which tools, in English even if the user writes another language";
 /// The longest `query` (in characters) when System 1 is enabled.
 pub(super) const SYSTEM1_QUERY_CHARS: usize = 2000;
 
@@ -22,7 +22,7 @@ fn system1_agents_description() -> String {
 }
 
 /// The tool list. With `system1`, the two search tools ask for a description of the next
-/// steps (up to `SYSTEM1_QUERY_CHARS` characters) instead of English keywords.
+/// steps (up to `SYSTEM1_QUERY_CHARS` characters) instead of English keywords (still in English).
 pub(crate) fn tools(system1: bool) -> Value {
     let mut tools = all_tools();
     if system1 {
