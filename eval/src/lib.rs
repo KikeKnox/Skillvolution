@@ -5,6 +5,7 @@
 pub mod baseline;
 pub mod cv;
 pub mod data;
+pub mod duplicates;
 pub mod items;
 pub mod metrics;
 pub mod split;

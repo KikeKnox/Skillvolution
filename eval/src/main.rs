@@ -1,13 +1,13 @@
 use anyhow::{Result, bail};
 use clap::Parser;
 use skillvolution_eval::{
-    baseline, cv, items, split,
+    baseline, cv, duplicates, items, split,
     system1_eval::{self, Granite, GraniteGte, Similarity},
     variants::TextVariant,
 };
 use skillvolution_system1::{
-    calibration::Calibration, features::Feature, fetch::MODEL, paths::system1_dir,
-    protocol::THRESHOLD,
+    calibration::Calibration, engine::ModelScorer, features::Feature, fetch::MODEL,
+    paths::system1_dir, protocol::THRESHOLD,
 };
 use std::path::PathBuf;
 
@@ -73,6 +73,14 @@ enum Cli {
         /// Runs the pre-registered selection of item text and head features.
         #[arg(long)]
         select: bool,
+        #[arg(long, default_value = "eval-data")]
+        data_dir: PathBuf,
+        /// A verified granite directory; default `~/.skillvolution/system1/models/<pin>`.
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+    },
+    /// Measures how well the vectors find the skill a rewritten lesson repeats.
+    Duplicates {
         #[arg(long, default_value = "eval-data")]
         data_dir: PathBuf,
         /// A verified granite directory; default `~/.skillvolution/system1/models/<pin>`.
@@ -164,6 +172,13 @@ fn main() -> Result<()> {
             }
             let granite = Granite::load(&model_dir_or_default(model_dir)?)?;
             print!("{}", cv::select_report(&data_dir, &granite)?);
+        }
+        Cli::Duplicates {
+            data_dir,
+            model_dir,
+        } => {
+            let scorer = ModelScorer::load(&MODEL, &model_dir_or_default(model_dir)?)?;
+            print!("{}", duplicates::run(&data_dir, &scorer)?);
         }
     }
     Ok(())
