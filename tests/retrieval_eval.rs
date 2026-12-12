@@ -1,7 +1,7 @@
 //! Retrieval benchmark: a fixed, generic vault (`tests/fixtures/retrieval/skills.json`)
 //! queried with realistic Spanish and English prompts plus agent-style keyword queries
 //! (`tests/fixtures/retrieval/queries.json`). It measures explicit search
-//! (`Vault::search`) and unprompted prompt-time suggestions (`hook::relevant_skills`),
+//! (`Vault::search`) and the lexical relevance gate (`hook::relevant_skills`),
 //! prints a metrics table and every failing query (`cargo test --test retrieval_eval
 //! -- --nocapture`), and asserts regression floors and ceilings.
 //!

@@ -130,7 +130,7 @@ fn vault_with(path: &Path, items: &[Item]) -> Result<Vault> {
     Ok(vault)
 }
 
-/// What the per-prompt hook would suggest for each query.
+/// What the lexical relevance gate (once the prompt hook's) returns for each query.
 fn hook_predictions(vault: &Vault, queries: &[Query]) -> Result<Vec<Prediction>> {
     queries
         .iter()

@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use clap::Subcommand;
 use skillvolution::{
     clients::{ClientKind, ContinueOutput, HookCommand, HookCommands, SessionOutput, StopJudgment},
-    hook, system1,
+    hook,
 };
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -138,7 +138,7 @@ impl clap::ValueEnum for HookClient {
 #[derive(Subcommand)]
 pub(crate) enum HookEvent {
     /// Print the session context: a short pointer to the vault for clients that get
-    /// suggestions with each prompt (plus agent upkeep notices), or the skill catalog for
+    /// the reminder with each prompt (plus agent upkeep notices), or the skill catalog for
     /// the rest. Runs after updating stale managed agent files, retiring project copies
     /// of promoted agents and, once a day, promoting heavily used agents to per-user.
     SessionStart {
@@ -157,8 +157,9 @@ pub(crate) enum HookEvent {
         #[arg(long)]
         subagent: bool,
     },
-    /// Suggest the vault skills matching the submitted prompt (UserPromptSubmit, or
-    /// Gemini CLI's BeforeAgent); prints nothing when none is relevant.
+    /// Print a fixed reminder to search the vault (UserPromptSubmit, or Gemini CLI's
+    /// BeforeAgent). The same text for every prompt: the payload is read and discarded,
+    /// never inspected or stored.
     Prompt {
         /// Project key for project-scoped skills.
         /// Detected automatically from the working directory's git root when omitted,
@@ -287,29 +288,21 @@ pub(crate) fn run_hook(event: HookEvent, db: &Option<PathBuf>) -> Result<()> {
         HookEvent::Prompt { project, client } => {
             // Drain the payload before anything can fail: exiting with it unread breaks
             // the pipe under a client (or test) that is still writing it.
-            let input = read_stdin()?;
+            read_stdin()?;
             validate_project(&project)?;
             let event = client
                 .prompt_event()
                 .context("this client's prompt hook cannot inject context")?;
-            let project = resolve_project(project)?;
-            if let Some(context) = hook::prompt_recorded(
-                &open(db)?,
-                project.as_deref(),
-                &input,
-                client.0,
-                system1::enabled_waits().as_ref(),
-            )? {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "hookSpecificOutput": {
-                            "hookEventName": event,
-                            "additionalContext": context,
-                        }
-                    })
-                );
-            }
+            resolve_project(project)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": event,
+                        "additionalContext": hook::PROMPT_REMINDER,
+                    }
+                })
+            );
         }
         HookEvent::Delegation { project, client } => {
             let input = read_stdin()?;

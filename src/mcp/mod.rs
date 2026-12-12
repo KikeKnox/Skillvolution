@@ -329,7 +329,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
         "capabilities": {"tools": {"listChanged": false}},
-        "instructions": "Call search_skills before starting non-trivial work, writing `query` as that tool asks (matching skills may also be suggested with each request), \
+        "instructions": "Call search_skills before starting non-trivial work, writing `query` as that tool asks, \
             and get_skill to load a match's body; tell the user in one line which skill (id and version) you are applying. \
             Every skill loaded with get_skill needs a report: after applying it, call report_skill_outcome so future rankings reflect what happened. \
             When you hit something you don't know how to do, follow the skill-acquisition skill: search the vault first, then research and verify. \

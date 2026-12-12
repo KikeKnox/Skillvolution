@@ -1,6 +1,6 @@
 // skillvolution-managed:opencode-plugin
-// Skillvolution for OpenCode: injects the vault catalog, plus the vault skills
-// matching the latest user message, into the system prompt and, once a turn
+// Skillvolution for OpenCode: injects the vault catalog, plus a fixed reminder to
+// search the vault (the same text every turn; the user's message is never read), into the system prompt and, once a turn
 // that did work (file edits or get_skill loads) ends without a report or
 // publication, adds a review reminder to the system prompt of the following
 // turns until the work is reviewed. It never prompts the session itself, so no extra turn is spent.
@@ -24,6 +24,11 @@ const PROJECT_KEY = __SKILLVOLUTION_PROJECT_KEY__;
 // checks that this literal matches it exactly).
 const REVIEW_REMINDER =
   "Skillvolution review: you edited files, loaded vault skills, or delegated to vault agents since the last review. Follow the Report and Reflect steps of the evolution skill now: first call report_skill_outcome for every skill you loaded with get_skill and every vault agent you delegated to (helped, failed with the wrong step, or not_applicable); then, for any candidate lesson that meets every lesson criterion, dispatch a fresh subagent that follows the skill-evaluation skill now (agent-evaluation for an agent) — do not ask the user first — to judge it (global scope, project scope, or discard), then call publish_skill (publish_agent for an agent) with the verdict and its reason. If there is nothing to report or evaluate, say so in a single short line with no elaboration and no heading.";
+
+// Keep in sync with PROMPT_REMINDER in src/hook/mod.rs (a test in src/setup/plugin.rs
+// checks that this literal matches it exactly).
+const PROMPT_REMINDER =
+  "Skillvolution: if this task is not trivial, first call search_skills (query in English, as the tool asks) and get_skill any clear match; before delegating to a subagent, call search_agents.";
 
 // OpenCode built-in tool ids that edit files: 1.x has edit, write, multiedit, patch
 // and apply_patch; 2.x has edit, write and patch.
@@ -73,14 +78,14 @@ const reminderFor = (delegated) =>
     : REVIEW_REMINDER;
 
 // Session state shared by both plugin systems: what each session's next system
-// prompt gets (catalog, suggestions, review reminder) and the work that earns the
+// prompt gets (catalog, search reminder, review reminder) and the work that earns the
 // reminder. `directory` is where the session runs (the binary detects the project
 // from it), `agentRoot` the repository root where project agents live, `getParent`
 // resolves a session's parent id (undefined for a top-level session) and `log`
 // reports a failure that is otherwise swallowed.
 const createTracker = ({ directory, agentRoot, getParent, log }) => {
   const catalogs = new Map(); // sessionID -> Promise<string>
-  const suggestions = new Map(); // sessionID -> Promise<string>
+  const reminders = new Map(); // sessionID -> Promise<string>
   const sessions = new Map(); // sessionID -> { worked, remind, delegated: id -> version }
   const parents = new Map(); // sessionID -> Promise<parentID | undefined>
   const capped = (map) => {
@@ -99,7 +104,7 @@ const createTracker = ({ directory, agentRoot, getParent, log }) => {
   const env = { ...process.env };
   delete env.CLAUDE_PROJECT_DIR;
 
-  // session-start and prompt print Claude Code's hookSpecificOutput JSON;
+  // session-start prints Claude Code's hookSpecificOutput JSON;
   // older binaries printed the catalog as plain text.
   const contextText = (stdout) => {
     try {
@@ -129,25 +134,6 @@ const createTracker = ({ directory, agentRoot, getParent, log }) => {
         }
         resolve(contextText(stdout));
       });
-    });
-
-  // `hook prompt` reads the prompt from stdin and prints the matching skills,
-  // or nothing when none is relevant. A failure only costs this turn's
-  // suggestions, like a failed catalog load.
-  const loadSuggestions = (prompt, sessionID) =>
-    new Promise((resolve) => {
-      const args = ["--db", DB, "hook", "prompt", "--client", "opencode"];
-      if (PROJECT_KEY) args.push("--project", PROJECT_KEY);
-      const options = { cwd: directory, env, timeout: 15000 };
-      const child = execFile(BIN, args, options, (error, stdout) => {
-        if (error) {
-          log("warn", `skill suggestions unavailable: ${error.message}`);
-          return resolve("");
-        }
-        resolve(contextText(stdout));
-      });
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(JSON.stringify({ prompt, session_id: sessionID }));
     });
 
   // `hook delegation` and `hook reminder` record a telemetry event for OpenCode from
@@ -197,29 +183,28 @@ const createTracker = ({ directory, agentRoot, getParent, log }) => {
       const texts = [];
       const catalog = await catalogs.get(sessionID);
       if (catalog) texts.push(catalog);
-      const suggestion = await suggestions.get(sessionID);
-      if (suggestion) texts.push(suggestion);
+      const reminder = await reminders.get(sessionID);
+      if (reminder) texts.push(reminder);
       const pending = sessions.get(sessionID);
       if (pending?.remind) texts.push(reminderFor(pending.delegated));
       return texts;
     },
 
-    // A new user message: look up the skills matching its text for this
-    // turn's system prompt. Subagent sessions get none (their prompt is the
-    // parent's delegation), and the lookup runs without holding up the
-    // message itself.
+    // A new user message: this turn's system prompt gets the fixed search reminder.
+    // Only whether there is a message matters, never its text. Subagent sessions get
+    // none (their prompt is the parent's delegation).
     message: (sessionID, text) => {
       if (!text) {
-        suggestions.delete(sessionID);
+        reminders.delete(sessionID);
         return;
       }
-      suggestions.set(
+      reminders.set(
         sessionID,
         parentOf(sessionID)
-          .then((parent) => (parent ? "" : loadSuggestions(text, sessionID)))
+          .then((parent) => (parent ? "" : PROMPT_REMINDER))
           .catch(() => ""),
       );
-      capped(suggestions);
+      capped(reminders);
     },
 
     // A finished tool call: file edits, skill loads and delegations to managed
@@ -262,7 +247,7 @@ const createTracker = ({ directory, agentRoot, getParent, log }) => {
       if (kind === "deleted") {
         sessions.delete(sessionID);
         catalogs.delete(sessionID);
-        suggestions.delete(sessionID);
+        reminders.delete(sessionID);
         parents.delete(sessionID);
         return;
       }

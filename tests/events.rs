@@ -235,7 +235,7 @@ fn a_full_catalog_session_start_records_lean_false() {
 }
 
 #[test]
-fn hooks_record_session_start_and_suggest_with_the_stored_client_version() {
+fn hooks_record_session_start_with_the_stored_client_version() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_with_skill(dir.path());
     let vault = Vault::open(&db).unwrap();
@@ -255,42 +255,6 @@ fn hooks_record_session_start_and_suggest_with_the_stored_client_version() {
     assert_eq!(start.client_version.as_deref(), Some("0.9.1"));
     assert_eq!(start.project.as_deref(), Some("proj"));
     assert_eq!(start.data, json!({"catalog": 1, "lean": true}));
-
-    let prompt = json!({"session_id": "s-7",
-        "prompt": "sqlite database locked concurrent writers zebra-unique-word"})
-    .to_string();
-    let out = hook_cmd(
-        &db,
-        &["prompt", "--client", "codex", "--project", "proj"],
-        &prompt,
-    );
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("sqlite-busy-timeout"));
-    let suggest = only(events(&db, Some("suggest")));
-    assert_eq!(suggest.session.as_deref(), Some("s-7"));
-    let suggested = &suggest.data["suggested"][0];
-    assert_eq!(suggested["id"], "sqlite-busy-timeout");
-    assert!(suggested["score"].as_f64().unwrap() > 0.0, "{suggested}");
-    assert!(!format!("{suggest:?}").contains("zebra"));
-
-    // A searchable prompt with no match records an empty list (and no prompt text); a
-    // prompt too short to be searched records nothing.
-    let none =
-        json!({"session_id": "s-8", "prompt": "quantum chromodynamics lattice gauge"}).to_string();
-    hook_cmd(
-        &db,
-        &["prompt", "--client", "codex", "--project", "proj"],
-        &none,
-    );
-    hook_cmd(
-        &db,
-        &["prompt", "--client", "codex"],
-        &json!({"prompt": "hola"}).to_string(),
-    );
-    let all = events(&db, Some("suggest"));
-    assert_eq!(all.len(), 2, "{all:?}");
-    assert_eq!(all[1].data, json!({"engine": "lexical", "suggested": []}));
-    assert!(!format!("{all:?}").contains("quantum"));
 }
 
 #[test]
@@ -509,7 +473,7 @@ fn opening_the_vault_drops_events_past_the_retention() {
 }
 
 #[test]
-fn opencode_plugin_hooks_record_delegations_reminders_and_suggestions_as_opencode() {
+fn opencode_plugin_hooks_record_delegations_and_reminders_as_opencode() {
     let dir = tempfile::tempdir().unwrap();
     let db = db_with_skill(dir.path());
     let mut vault = Vault::open(&db).unwrap();
@@ -593,28 +557,6 @@ fn opencode_plugin_hooks_record_delegations_reminders_and_suggestions_as_opencod
     assert_eq!(reminder.client.as_deref(), Some("opencode"));
     assert_eq!(reminder.session.as_deref(), Some("o1"));
     assert_eq!(reminder.data, json!({"state": "fired"}));
-
-    // `hook prompt --client opencode` prints what the plugin has always read and
-    // records the suggestion as OpenCode's.
-    let prompt = json!({"session_id": "o1", "prompt": "sqlite database locked concurrent writers"})
-        .to_string();
-    let as_opencode = hook_cmd(
-        &db,
-        &["prompt", "--client", "opencode", "--project", "p0"],
-        &prompt,
-    );
-    let as_claude = hook_cmd(&db, &["prompt", "--project", "p0"], &prompt);
-    assert!(as_opencode.status.success(), "{as_opencode:?}");
-    assert_eq!(as_opencode.stdout, as_claude.stdout);
-    let printed: Value = serde_json::from_slice(&as_opencode.stdout).unwrap();
-    assert_eq!(
-        printed["hookSpecificOutput"]["hookEventName"],
-        "UserPromptSubmit"
-    );
-    let suggests = events(&db, Some("suggest"));
-    let clients: Vec<_> = suggests.iter().map(|e| e.client.as_deref()).collect();
-    assert_eq!(clients, [Some("opencode"), Some("claude-code")]);
-    assert_eq!(suggests[0].session.as_deref(), Some("o1"));
 
     // A payload without an agent is a hook error, never a failed hook.
     let bad = hook_cmd(

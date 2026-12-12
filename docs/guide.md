@@ -61,12 +61,12 @@ Every client gets the four managed skills (`evolution`, `skill-evaluation`,
 
 | Client | Files and entries | Review reminder | Notes |
 |---|---|---|---|
-| Claude Code | `SessionStart`/`UserPromptSubmit`/`Stop` hooks and `permissions.allow` (`Agent`, `Task`, `mcp__skillvolution`) in `settings.json`; MCP registered via `claude mcp add-json --scope user` (skipped when an identical registration already exists) | `hook stop` scans the session transcript for file edits (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`), `get_skill` loads, or a delegation to a managed vault agent (Claude Code `Agent`/`Task`, OpenCode `task` (1.x) / `subagent` (2.x); not `sv-*`; the generated file must carry the skillvolution marker) after the last successful review call. It returns `additionalContext` JSON, which makes Claude continue the turn | Blocking verified live (Claude Code 2.1.283). The prompt hook adds suggestions as `additionalContext`. If `claude` isn't on `PATH`, setup prints the `mcp add-json` command for you to run |
-| OpenCode | `mcp.skillvolution` entry and `permission` allows (`task`, each `skillvolution_*` tool) in `opencode.json`/`opencode.jsonc`, `AGENTS.md` marker block, `plugins/skillvolution.js` | The plugin injects a short session-start note and the skills matching each user message into the system prompt. When a turn that edited files, loaded a skill, or delegated to a managed vault agent goes idle without a review, it adds a reminder to later turns' system prompts | Never blocks a turn and spends no extra model turn. Suggestions come from `hook prompt` via the `chat.message` hook (1.x) or `session.hook("prompt")` (2.x) |
-| Devin CLI | `mcp_config.json` server entry, `config.json` (`permissions.allow`: `run_subagent`, `read_subagent`, `mcp__skillvolution__*`, plus `SessionStart`/`UserPromptSubmit`/`PostToolUse`/`Stop`/`SessionEnd`/`PermissionRequest` hooks), `AGENTS.md` marker block | `hook tool-use`/`hook stop --client devin` keep per-session worked/reviewed flags. A stop after unreviewed work prints `{"decision":"block"}` | `UserPromptSubmit` suggestions follow Devin's docs but are not verified live. `hook approve` auto-approves `run_subagent`/`read_subagent` and every `mcp__skillvolution__*` tool, including `publish_skill` (see [Safety and limitations](#safety-and-limitations)) |
-| Codex CLI | `[mcp_servers.skillvolution]` in `config.toml`, `hooks.json` (SessionStart, UserPromptSubmit, PostToolUse on `apply_patch` and `mcp__skillvolution__*`, Stop, SessionEnd, PermissionRequest on `mcp__skillvolution__*`), `AGENTS.md` | Same flag tracking as Devin; `{"decision":"block"}` on Stop | `UserPromptSubmit` adds the suggestions. A project-mode `.codex/config.toml` loads only after you trust the project in Codex. Your `approval_policy` decides whether tools run without prompting |
-| Gemini CLI | `mcpServers.skillvolution` (with `trust: true` unless already set) and `SessionStart`/`BeforeAgent`/`AfterTool`/`AfterAgent`/`SessionEnd` hooks in `settings.json`, `GEMINI.md` marker block | Same flag tracking. AfterAgent, Gemini's Stop, prints `{"decision":"deny"}` | `BeforeAgent` appends the suggestions to that turn's prompt. MCP tools are named `mcp_skillvolution_*`. `trust` is the documented way to skip tool-confirmation prompts for one server |
-| Cursor | `mcpServers.skillvolution` in `mcp.json`, `hooks.json` (sessionStart, postToolUse on `Write` and `MCP:skillvolution_.*`, stop, sessionEnd), `permissions.allow` `Mcp(skillvolution:*)` in `cli-config.json` | Same flag tracking; `stop` prints `{"followup_message": ...}` | Cursor has no global rules file, so globally the skills and the full SessionStart catalog are the only trigger. Project setups also write `.cursor/rules/skillvolution.mdc`. No per-prompt suggestions: Cursor's `beforeSubmitPrompt` can only allow or block a prompt |
+| Claude Code | `SessionStart`/`UserPromptSubmit`/`Stop` hooks and `permissions.allow` (`Agent`, `Task`, `mcp__skillvolution`) in `settings.json`; MCP registered via `claude mcp add-json --scope user` (skipped when an identical registration already exists) | `hook stop` scans the session transcript for file edits (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`), `get_skill` loads, or a delegation to a managed vault agent (Claude Code `Agent`/`Task`, OpenCode `task` (1.x) / `subagent` (2.x); not `sv-*`; the generated file must carry the skillvolution marker) after the last successful review call. It returns `additionalContext` JSON, which makes Claude continue the turn | Blocking verified live (Claude Code 2.1.283). The prompt hook adds a fixed search reminder as `additionalContext`. If `claude` isn't on `PATH`, setup prints the `mcp add-json` command for you to run |
+| OpenCode | `mcp.skillvolution` entry and `permission` allows (`task`, each `skillvolution_*` tool) in `opencode.json`/`opencode.jsonc`, `AGENTS.md` marker block, `plugins/skillvolution.js` | The plugin injects a short session-start note and a fixed search reminder into the system prompt. When a turn that edited files, loaded a skill, or delegated to a managed vault agent goes idle without a review, it adds a reminder to later turns' system prompts | Never blocks a turn and spends no extra model turn. The reminder is added from the `chat.message` hook (1.x) or `session.hook("prompt")` (2.x) |
+| Devin CLI | `mcp_config.json` server entry, `config.json` (`permissions.allow`: `run_subagent`, `read_subagent`, `mcp__skillvolution__*`, plus `SessionStart`/`UserPromptSubmit`/`PostToolUse`/`Stop`/`SessionEnd`/`PermissionRequest` hooks), `AGENTS.md` marker block | `hook tool-use`/`hook stop --client devin` keep per-session worked/reviewed flags. A stop after unreviewed work prints `{"decision":"block"}` | The `UserPromptSubmit` reminder follows Devin's docs but are not verified live. `hook approve` auto-approves `run_subagent`/`read_subagent` and every `mcp__skillvolution__*` tool, including `publish_skill` (see [Safety and limitations](#safety-and-limitations)) |
+| Codex CLI | `[mcp_servers.skillvolution]` in `config.toml`, `hooks.json` (SessionStart, UserPromptSubmit, PostToolUse on `apply_patch` and `mcp__skillvolution__*`, Stop, SessionEnd, PermissionRequest on `mcp__skillvolution__*`), `AGENTS.md` | Same flag tracking as Devin; `{"decision":"block"}` on Stop | `UserPromptSubmit` adds the search reminder. A project-mode `.codex/config.toml` loads only after you trust the project in Codex. Your `approval_policy` decides whether tools run without prompting |
+| Gemini CLI | `mcpServers.skillvolution` (with `trust: true` unless already set) and `SessionStart`/`BeforeAgent`/`AfterTool`/`AfterAgent`/`SessionEnd` hooks in `settings.json`, `GEMINI.md` marker block | Same flag tracking. AfterAgent, Gemini's Stop, prints `{"decision":"deny"}` | `BeforeAgent` appends the search reminder to that turn's prompt. MCP tools are named `mcp_skillvolution_*`. `trust` is the documented way to skip tool-confirmation prompts for one server |
+| Cursor | `mcpServers.skillvolution` in `mcp.json`, `hooks.json` (sessionStart, postToolUse on `Write` and `MCP:skillvolution_.*`, stop, sessionEnd), `permissions.allow` `Mcp(skillvolution:*)` in `cli-config.json` | Same flag tracking; `stop` prints `{"followup_message": ...}` | Cursor has no global rules file, so globally the skills and the full SessionStart catalog are the only trigger. Project setups also write `.cursor/rules/skillvolution.mdc`. No per-prompt reminder: Cursor's `beforeSubmitPrompt` can only allow or block a prompt |
 
 </details>
 
@@ -346,47 +346,40 @@ skillvolution import ~/vault-sync/skills.json
 
 ## Retrieval and ranking
 
-**Per-prompt suggestions** (`hook prompt`) aim for precision: they print nothing rather
-than a weak match. With [System 1](#system-1) enabled and its daemon already running, the
-hook asks it first; otherwise, or when it cannot answer in time, the keyword path below
-runs.
+**The per-prompt hook** (`hook prompt`) is a fixed reminder: on every prompt it prints the
+same sentence telling the agent to call `search_skills` (query in English) for any
+non-trivial task and `get_skill` a clear match, and `search_agents` before delegating. It
+never reads the prompt: nothing from it is scored, searched, recorded or stored. Measured
+on 48 tasks, the fixed reminder made the agent search on 47 of them and load the right
+skill on 28 of 32, where a hook that matched the prompt itself searched on 17 and loaded
+the right skill on 26: when the hook suggested wrong skills, the agent stopped searching.
+Older versions recorded a `suggest` event per matched prompt; those rows stay readable in
+`telemetry`, and none is written any more.
 
-1. **System 1 first.** The hook connects to the running daemon (it never starts it) and
-   asks it to score every skill visible to the project against the prompt. Every skill at
-   0.200 or more is suggested with its score, best first, with no cap on how many: the
-   model picks. Skills with net failures or net `not_applicable` reports (see step 5) are
-   still left out. A daemon that is not running, whose model is not loaded, that is
-   missing a vector, or that misses its time limit sends the prompt to the keyword path
-   at once; the hook never waits twice. At most the first 16,384 characters of a prompt
-   are sent.
-2. **Keywords.** Split on non-alphanumerics, accents folded, repeats dropped; at most 16
+**Lexical relevance gate.** When System 1 is enabled but cannot answer, the lexical
+fallback of `search_skills` and `compare_candidate` keeps only hits that clear a gate, so a
+keyword search never returns weak matches. It works on the query text as follows:
+
+1. **Keywords.** Split on non-alphanumerics, accents folded, repeats dropped; at most 16
    are kept. Tokens under 3 characters are dropped, except 2-letter tech terms the vault
    contains (`ci`, `go`, `js`, `db`), which match whole words only. There are no word
-   lists: the hook reads frequency statistics from your vault's own search vocabulary. A
+   lists: it reads frequency statistics from your vault's own search vocabulary. A
    word present in 60% or more of your skills is filler (every description starts "Use
    when") and is dropped. A word in 25% or more still goes to the search but never counts
-   toward the gate. A prompt where fewer than 70% of the words are found anywhere in the
-   vault is taken to be in another language and gets no suggestion. These fractions apply
+   toward the gate. A query where fewer than 70% of the words are found anywhere in the
+   vault is taken to be in another language and returns nothing. These fractions apply
    from 10 skills up. In a vault of 3 to 9 skills only the words every skill contains are
    dropped; below 3 nothing is.
-3. Fewer than 2 keywords: nothing is searched.
-4. Search the vault, project-scoped and ranked as below, reading hits until one scores
+2. Fewer than 2 keywords: nothing is searched.
+3. Search the vault, project-scoped and ranked as below, reading hits until one scores
    under half the top hit's score; the hits above that line are the candidates.
-5. Gate: at least 2 distinct keywords must match the skill's id, tags, or description, in
+4. Gate: at least 2 distinct keywords must match the skill's id, tags, or description, in
    2 different places. A whole id or a compound tag like `docker-compose` is one place.
    Generic words (above) never count, and a match in the body alone isn't enough. Skip
    skills whose current version has 2 or more net failures (failed minus helped) or 2 or
-   more net `not_applicable` reports (not applicable minus helped); `search_skills` still
-   finds them.
-6. Suggest every skill that passes, each as `id vN: description [helped H, failed F]`
-   (with `(score S)` after the version when System 1 ranked it), and an instruction to
-   `get_skill` the best match, name it, and report the outcome.
+   more net `not_applicable` reports (not applicable minus helped).
 
-Without System 1 there is no translation: a prompt in a language other than your skills'
-(English, usually) gets no keyword suggestion, and agents search in English
-anyway. Install System 1 for prompts in other languages. Each suggested prompt records a
-`suggest` event with `engine` (`system1` or `lexical`) and the ids and scores, never the
-prompt; a prompt that was not searched (too few keywords, other language) records none.
+There is no translation: agents write queries in English, as the tools ask.
 
 **Search ranking** (`search_skills`, `skillvolution search`):
 
@@ -443,27 +436,20 @@ skillvolution system1 remove    # stop the daemon, delete the files, turn it off
   publish. A search that cannot wait for them ranks by keywords. There is no separate
   vector cache file: the daemon deletes the old `~/.skillvolution/system1/cache/` when it
   starts. Vectors are not exported: an imported or shared vault gets its own.
-- **In the per-prompt hook.** When enabled, the hook asks a daemon that is already running
-  (it never starts one) and suggests every skill scoring 0.200 or more, each with its
-  score; any failure sends the prompt to the keyword path (see
-  [Retrieval and ranking](#retrieval-and-ranking)).
-- **Waits.** Three optional keys in `~/.skillvolution/config.toml` set how long each caller
+- **Waits.** Optional keys in `~/.skillvolution/config.toml` set how long each caller
   waits for the daemon, in milliseconds (integers from 1 to 60000):
 
   ```toml
   [system1]
   hello_wait_ms = 200        # connecting and asking whether the model is loaded
-  hook_score_wait_ms = 3250  # the hook's one scoring request
+  hook_score_wait_ms = 3250  # the publish check's scoring deadline (no longer the hook's)
   search_wait_ms = 2000      # search_skills / search_agents
   compare_wait_ms = 30000    # compare_candidate and the publish check wait for a cold daemon
   ```
 
-  The defaults are shown. `hook_score_wait_ms` is the slowest scoring measured (a prompt
-  at the 16,384-character limit, 99th percentile on a Ryzen 7 7435HS) times 1.5; typical
-  prompts answer in tens of milliseconds. If the hook feels slow on very long prompts on
-  your machine, lower `hook_score_wait_ms`: those prompts then use the keyword path. An
-  invalid value only turns System 1 off; `system1 status` and `doctor` name the key and
-  the file.
+  The defaults are shown. The per-prompt hook does not use System 1, so `hook_score_wait_ms`
+  no longer affects it (the key is still accepted, so old configs load). An invalid value
+  only turns System 1 off; `system1 status` and `doctor` name the key and the file.
 - **Privacy.** Everything stays on your machine: the only network use is downloading the
   binary and the model at install time. The text of your queries and prompts is never
   stored or logged, in the vault or anywhere else.
@@ -547,7 +533,7 @@ It deliberately keeps:
 ## Local telemetry
 
 The vault records what it is used for, on your machine only: searches (and whether they found
-anything), suggestions, loads, outcomes, publishes and rejections, delegations, reminders, agent
+anything), loads, outcomes, publishes and rejections, delegations, reminders, agent
 installs and promotions, and MCP or hook errors, each with the client, its version, and the
 project key. It never stores prompt text, transcripts, file contents, or absolute paths, keeps
 each event for 180 days, leaves them out of `export`, and sends nothing anywhere. Daily totals of
@@ -593,7 +579,7 @@ skill points agents to when a question is about how the vault is used.
 - **Live verification.** Only Claude Code's session-start injection and blocking review
   reminder have been verified against a live client. The lean session start has not been
   checked live yet. Tests exercise the prompt-time
-  suggestions for every client, but none has been verified firing in a real client.
+  reminder for every client, but none has been verified firing in a real client.
   Devin CLI, Codex CLI, Gemini CLI, Cursor, and the OpenCode plugin produce the
   documented payloads in tests, but their hooks have not been verified end to end inside
   the real clients. On Windows, Devin's hook invocation is also unverified.
@@ -662,8 +648,9 @@ drops the flags.
 - **Session start.** It runs `hook session-start` to inject the lean session-start note
   (the skill count and the use-the-vault instruction, plus the agent notices) into the
   system prompt once per session, retrying on the next turn if the load failed.
-- **Suggestions.** It runs `hook prompt` on each new top-level user message and adds the
-  matching skills to that turn's system prompt. Subagent sessions get none.
+- **Search reminder.** On each new top-level user message it adds the fixed reminder (the
+  text `hook prompt` prints; the plugin holds a copy and never reads the message) to that
+  turn's system prompt. Subagent sessions get none.
 - **Work tracking.** It tracks file-edit tools (`edit`, `write`, `multiedit`, `patch`,
   `apply_patch`; `bash` doesn't count), `get_skill` loads, and `task` (1.x) / `subagent` (2.x) delegations to a
   managed vault agent (not `sv-*`; the generated file must carry the skillvolution marker)
@@ -690,14 +677,12 @@ got a report.
 </details>
 
 <details>
-<summary><b>No skill suggestions appear with my prompts.</b></summary>
+<summary><b>The search reminder doesn't appear with my prompts.</b></summary>
 
-By design, suggestions are rare. A prompt needs at least two keywords after filler words
-are dropped, and a skill needs at least two distinct, non-generic keywords matching its
-id, tags, or description, and a prompt in another language than your skills' gets none
-without System 1. Cursor gets no suggestions at all. Check with
-`skillvolution search "<your keywords>"`, and see
-["Skill suggestions never appear"](troubleshooting.md#skill-suggestions-never-appear).
+Every prompt of a client with a prompt hook gets the same fixed reminder; Cursor gets the
+skills catalog at session start instead. Run `echo '{}' | skillvolution hook prompt` to see
+it, and see
+["The search reminder never appears"](troubleshooting.md#the-search-reminder-never-appears).
 
 </details>
 

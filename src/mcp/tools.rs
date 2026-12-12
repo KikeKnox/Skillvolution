@@ -12,7 +12,7 @@ pub(super) const SYSTEM1_QUERY_CHARS: usize = 2000;
 
 fn system1_skills_description() -> String {
     format!(
-        "Search the shared skill vault before starting a non-trivial task, and again whenever you hit something you don't know how to do (matching skills may also be suggested with each request). Ranks skills by how well they match what you describe, using a local model, and returns only those scoring at least {THRESHOLD:.3}, best first. Returns `skills` (metadata only: id, version, description, tags, the current version's helped/failed/not_applicable counts, and `score` — call get_skill for the body), `total`, `has_more` for pagination, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). An empty query lists the catalog. "
+        "Search the shared skill vault before starting a non-trivial task, and again whenever you hit something you don't know how to do. Ranks skills by how well they match what you describe, using a local model, and returns only those scoring at least {THRESHOLD:.3}, best first. Returns `skills` (metadata only: id, version, description, tags, the current version's helped/failed/not_applicable counts, and `score` — call get_skill for the body), `total`, `has_more` for pagination, and `engine` (`system1`, or `lexical` when the local model was unavailable and a keyword search answered instead). An empty query lists the catalog. "
     )
 }
 fn system1_agents_description() -> String {
@@ -45,7 +45,7 @@ fn all_tools() -> Value {
     json!([
         {
             "name": "search_skills",
-            "description": "Search the shared skill vault before starting a non-trivial task, and again whenever you hit something you don't know how to do (matching skills may also be suggested with each request). Matches words in skill ids, descriptions, tags, and bodies, ranked by relevance and by reported outcomes: a skill with more failed than helped reports on its current version (plus half the record of its previous version) is demoted, so it can land below a weaker text match, while a proven one is promoted. Returns `skills` (metadata only: id, version, description, tags, and the current version's helped/failed/not_applicable counts — call get_skill for the body), `total`, and `has_more` for pagination. An empty query lists the catalog. Write queries as English keywords (technology, action, symptom) even when the request is in another language; if nothing fits, retry with a reformulation.",
+            "description": "Search the shared skill vault before starting a non-trivial task, and again whenever you hit something you don't know how to do. Matches words in skill ids, descriptions, tags, and bodies, ranked by relevance and by reported outcomes: a skill with more failed than helped reports on its current version (plus half the record of its previous version) is demoted, so it can land below a weaker text match, while a proven one is promoted. Returns `skills` (metadata only: id, version, description, tags, and the current version's helped/failed/not_applicable counts — call get_skill for the body), `total`, and `has_more` for pagination. An empty query lists the catalog. Write queries as English keywords (technology, action, symptom) even when the request is in another language; if nothing fits, retry with a reformulation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -11,9 +11,9 @@ Skillvolution is a single Rust binary — CLI, hook runner, and local MCP server
 over one SQLite vault shared by Claude Code, OpenCode, Devin CLI, Codex CLI, Gemini CLI,
 and Cursor.
 
-- **Agents reuse what worked.** Matching skills reach the agent three ways: suggestions with
-  each prompt, a short note at session start (a full catalog for Cursor, which has no
-  per-prompt suggestions), and its own `search_skills` calls.
+- **Agents reuse what worked.** Skills reach the agent two ways: a short note at session
+  start (a full catalog for Cursor), and its own `search_skills` calls, which a fixed
+  reminder printed with each prompt asks for (it never reads the prompt).
 - **Every applied skill gets a verdict.** Agents report `helped`, `failed`, or
   `not_applicable`, and ranking follows that track record.
 - **New lessons are reviewed before they go in.** A fresh-context subagent judges each
@@ -35,7 +35,7 @@ flowchart TD
     subgraph retrieve["1. Retrieve"]
         direction LR
         catalog["Session start<br/>use-the-vault note<br/>(full catalog: Cursor)"]
-        suggest["Per-prompt suggestions<br/>hook prompt"]
+        suggest["Per-prompt reminder<br/>hook prompt (fixed text)"]
         search["search_skills<br/>+ get_skill"]
     end
     retrieve --> apply["2. Apply the procedure<br/>check it with its Verification section"]
@@ -125,7 +125,7 @@ source, and the supported platforms: [docs/guide.md#install](docs/guide.md#insta
 
 ## Supported clients
 
-| Client | `--client` | Session start | Per-prompt suggestions | Review reminder | Verified live |
+| Client | `--client` | Session start | Per-prompt reminder | Review reminder | Verified live |
 |---|---|---|---|---|---|
 | Claude Code | `claude-code` | `SessionStart` hook, lean | `UserPromptSubmit` | Stop hook continues the turn | session start and reminder |
 | OpenCode | `opencode` | plugin, lean | plugin (`chat.message` on 1.x, `session.hook("prompt")` on 2.x) | added to later turns' system prompt; never blocks | — |
@@ -188,8 +188,8 @@ cargo test --locked --test retrieval_eval -- --nocapture   # retrieval benchmark
 
 The retrieval benchmark queries a fixed, generic vault (`tests/fixtures/retrieval/`) with
 realistic English and Spanish prompts and agent-style keyword queries. It measures
-explicit search (recall@1, recall@3, MRR) and the prompt hook (correct, wrong, extra, and
-false-positive suggestions), prints every miss, and fails on regressions. The fixtures
+explicit search (recall@1, recall@3, MRR) and the lexical relevance gate (correct, wrong, extra, and
+false-positive matches), prints every miss, and fails on regressions. The fixtures
 are never tuned to the results: when a query fails, retrieval changes, not the benchmark.
 Run it for the current numbers; the floors it enforces live in `tests/retrieval_eval.rs`.
 

@@ -84,55 +84,26 @@ sanitized directory name differs (see
 - OpenCode never blocks: the reminder is added to the *system prompt* of turns after a
   working turn goes idle, so it's invisible until the next turn.
 
-## Skill suggestions never appear
+## The search reminder never appears
 
-The `prompt` hook prints nothing unless a skill clears its gate, so silence is often
-correct. Check, in order:
+The `prompt` hook prints the same fixed reminder on every prompt (it never reads the
+prompt, so no prompt text is ever suggested or stored). If the agent doesn't show it:
 
-- **Too few keywords.** After filler words (those in 60% or more of your skills; there are no word lists), words under 3 characters (bar ci, go, js, ts, ui, db, os, ai and similar 2-letter tech terms),
-  and repeats are dropped, the prompt needs at least 2 keywords. "hola, tests" leaves
-  one (`tests`), so it is never searched; name the tool and the symptom.
-- **Not enough specific words in the skill's metadata.** A hit counts only when at
-  least two distinct keywords match its id, tags, or description, in two different
-  places: the whole id, one whole tag, and each description token are one place each,
-  so "docker compose" matching only the tag `docker-compose` (or only a hyphenated id)
-  counts once. Generic words (in a quarter or more of your skills: typically fix, test,
-  build, error, file) never count. A body-only match is not suggested.
-  Name the tool and the symptom: "docker container restart loop" clears the gate where
-  "fix the docker error" doesn't.
-- **The prompt is not in your skills' language.** Without System 1 there is no
-  translation: a Spanish prompt gets no suggestion from skills written in English, and
-  no `suggest` event is recorded. Install System 1 (`skillvolution system1 install`), or
-  ask the agent to search in English.
-- **A stronger match crowded it out.** A hit scoring under half the top hit's score is
-  dropped, so a skill sharing a word or two with a much closer match is not suggested
-  alongside it. `skillvolution search` with the same words shows the ranking.
-- **System 1 is slow or is skipped.** The hook asks a running daemon once and waits at
-  most `hook_score_wait_ms` (default 3250); a miss, or a daemon not running, falls back to
-  the keyword path at once. If it feels slow on very long prompts, lower that key (see
-  [configuration.md](configuration.md#system-1)). `skillvolution system1 status` names an
-  invalid value.
-- **The skill is failing.** A skill whose current version has two or more net
-  failures (failed minus helped) is never suggested; `skillvolution outcomes --failing`
-  lists them.
-- **The skill keeps not applying.** A skill whose current version has two or more net
-  `not_applicable` reports (not applicable minus helped) is never suggested: its
-  description triggers on tasks it doesn't fit. `skillvolution outcomes` shows the
-  counts; narrow the description and republish, since both checks use only the current
-  version's counts. An explicit `search_skills` still finds it either way. Deprecated
-  skills and project skills from another project are not visible either.
 - **The hook isn't installed.** Run `skillvolution doctor --fix` (or rerun
   `skillvolution setup`): configs written by an older binary have no `UserPromptSubmit`
-  (`BeforeAgent` for Gemini CLI) entry or plugin `chat.message` hook (OpenCode 2.x: `session.hook("prompt")`). Cursor never has
-  one, because `beforeSubmitPrompt` can't inject context. Subagent sessions in OpenCode
-  get no suggestions either.
+  (`BeforeAgent` for Gemini CLI) entry or plugin `chat.message` hook (OpenCode 2.x:
+  `session.hook("prompt")`). Cursor never has one, because `beforeSubmitPrompt` can't
+  inject context; its session start carries the skills catalog instead. Subagent sessions
+  in OpenCode get no reminder either.
 - **OpenCode 2.x logs `Plugin must export a default definition`.** The plugin file predates
   v0.6.1. Rerun `skillvolution setup` to install the new file (`skillvolution doctor --fix` also
   refreshes a global install).
+- **The agent doesn't act on it.** The reminder asks for `search_skills`; whether and what
+  the agent searches is its choice. `skillvolution search` with the same words shows what
+  the vault would return, and `skillvolution telemetry` shows whether searches happen.
 - **Try it by hand**, with the same paths the config records:
-  `echo '{"prompt":"debug docker buildx multiarch push"}' | skillvolution hook prompt`
-  prints the `additionalContext` JSON when a skill matches and nothing otherwise;
-  errors go to stderr (exit stays 0).
+  `echo '{}' | skillvolution hook prompt` prints the `additionalContext` JSON, the same
+  for any input; errors go to stderr (exit stays 0).
 
 ## A user's own file at `skills/<name>/SKILL.md` blocks setup
 

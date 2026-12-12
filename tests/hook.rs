@@ -480,11 +480,12 @@ fn session_start_lists_published_skills_or_says_there_are_none() {
 }
 
 #[test]
-fn session_start_mentions_per_request_suggestions_and_skill_acquisition() {
+fn session_start_mentions_search_and_skill_acquisition() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Vault::open(&dir.path().join("skills.db")).unwrap();
     let text = hook::session_start(&vault, None).unwrap();
-    assert!(text.contains("suggested with each request"), "{text}");
+    assert!(text.contains("`search_skills`"), "{text}");
+    assert!(!text.contains("suggested"), "{text}");
     assert!(text.contains("`skill-acquisition` skill"), "{text}");
 }
 
@@ -811,11 +812,6 @@ fn an_unrelated_or_stopword_only_prompt_suggests_nothing() {
                 .is_empty(),
             "{prompt}"
         );
-        let input = json!({ "prompt": prompt }).to_string();
-        assert!(
-            hook::prompt(&vault, None, &input, None).unwrap().is_none(),
-            "{prompt}"
-        );
     }
 }
 
@@ -928,31 +924,6 @@ fn every_skill_clearing_the_gate_is_suggested() {
     // No count cap, hidden or not: the model picks among them.
     let skills = hook::relevant_skills(&vault, None, "rust lifetime errors").unwrap();
     assert_eq!(skills.len(), 7, "{:?}", ids(&skills));
-}
-
-#[test]
-fn prompt_context_lists_matches_with_outcomes_and_the_instruction() {
-    let dir = tempfile::tempdir().unwrap();
-    let vault = retrieval_vault(dir.path());
-    let input = json!({"session_id": "s1", "prompt": "cargo tests are flaky"}).to_string();
-    let text = hook::prompt(&vault, None, &input, None).unwrap().unwrap();
-    assert!(
-        text.contains(
-            "- cargo-flaky-tests v1: Use when cargo test fails intermittently with timeouts [helped 0, failed 0]\n"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.ends_with(
-            "Before starting, call get_skill for the best match and tell the user in one line \
-             which vault skill you are applying (id and version), or that none fits. After \
-             applying it, call report_skill_outcome."
-        ),
-        "{text}"
-    );
-    // A payload without a prompt field suggests nothing.
-    let input = json!({"session_id": "s1"}).to_string();
-    assert!(hook::prompt(&vault, None, &input, None).unwrap().is_none());
 }
 
 // --- Devin hooks (flag-based; the payloads carry no transcript) -------------
@@ -1396,51 +1367,17 @@ fn cli_hook_prompt_prints_each_clients_context_injection_json() {
         let context = json["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap();
-        assert!(context.contains("- cargo-flaky-tests v1: "), "{context}");
-        assert!(context.contains("call get_skill"), "{context}");
+        assert_eq!(context, hook::PROMPT_REMINDER);
     }
-}
-
-#[test]
-fn cli_hook_prompt_prints_nothing_without_a_relevant_match() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = retrieval_db(dir.path());
-    for prompt in ["write a poem about autumn leaves", "hola, ¿qué tal?"] {
-        let input = json!({ "prompt": prompt }).to_string();
-        let output = run_hook(&db, &["prompt", "--project", "proja"], &input);
-        assert!(output.status.success());
-        assert!(output.stdout.is_empty(), "{prompt}");
-        assert!(output.stderr.is_empty(), "{prompt}");
-    }
-}
-
-#[test]
-fn cli_hook_prompt_is_scoped_by_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("skills.db");
-    let mut vault = Vault::open(&db).unwrap();
-    Draft::new("widget-cache-reset")
-        .tags(&["widget"])
-        .scope("proja")
-        .publish(&mut vault);
-    drop(vault);
-    let input = json!({"prompt": "reset the widget cache"}).to_string();
-    let in_a = run_hook(&db, &["prompt", "--project", "proja"], &input);
-    assert!(String::from_utf8_lossy(&in_a.stdout).contains("widget-cache-reset"));
-    let in_b = run_hook(&db, &["prompt", "--project", "projb"], &input);
-    assert!(in_b.status.success());
-    assert!(in_b.stdout.is_empty());
 }
 
 #[test]
 fn cli_hook_prompt_fails_open() {
     let dir = tempfile::tempdir().unwrap();
     let db = retrieval_db(dir.path());
-    assert_failed_open(&run_hook(
-        &db,
-        &["prompt", "--project", "proja"],
-        "not json",
-    ));
+    // The payload is never parsed: garbage still gets the reminder.
+    let garbage = run_hook(&db, &["prompt", "--project", "proja"], "not json");
+    assert!(garbage.status.success() && !garbage.stdout.is_empty());
     // Cursor's beforeSubmitPrompt has no way to add context.
     let input = json!({"prompt": "cargo tests are flaky"}).to_string();
     assert_failed_open(&run_hook(

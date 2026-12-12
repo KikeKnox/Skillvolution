@@ -230,27 +230,25 @@ def main():
     R["mcp_by_lang"] = by_lang
     print("mcp by language:", json.dumps(by_lang))
 
-    # hook prompt, 30 queries (10 per language), not started by the hook: the MCP-started daemon is up
+    # hook prompt: a fixed reminder that never reads the prompt; 30 queries, same text, no event
     pick = []
     for lang in ("en", "es", "mix"):
         pool = [q for q in qs if q["lang"] == lang]
         pick += pool[:: max(1, len(pool) // 10)][:10]
     hk = []
     db = sqlite3.connect(f"file:{vault}?mode=ro", uri=True)
+    texts = set()
     for q in pick:
         last = db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
         r, dt = cli("hook", "prompt", stdin=json.dumps({"prompt": q["query"], "session_id": "fz"}))
-        ev = db.execute("SELECT data FROM events WHERE id>? AND kind='suggest'", (last,)).fetchall()
-        eng = json.loads(ev[0][0]).get("engine") if ev else None
-        ids = []
-        if r.stdout.strip():
-            ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
-            ids = [l[2:].split(" ")[0] for l in ctx.splitlines() if l.startswith("- ")]
-        hk.append({"qid": q["qid"], "lang": q["lang"], "engine": eng, "ids": ids, "s": dt, "rc": r.returncode, "stderr": r.stderr[:200],
-                   "same_as_mcp": set(ids) == set(byq[q["qid"]]["ids"]), "hook_exact": set(ids) == set(gold[q["qid"]]["gold"])})
+        new_events = db.execute("SELECT count(*) FROM events WHERE id>?", (last,)).fetchone()[0]
+        ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"] if r.stdout.strip() else None
+        texts.add(ctx)
+        hk.append({"qid": q["qid"], "lang": q["lang"], "reminder": bool(ctx), "new_events": new_events, "s": dt,
+                   "rc": r.returncode, "stderr": r.stderr[:200]})
     R["hook"] = hk
-    R["hook_summary"] = {"n": len(hk), "engines": {str(e): sum(h["engine"] == e for h in hk) for e in {h["engine"] for h in hk}},
-                         "agree_with_mcp": sum(h["same_as_mcp"] for h in hk), "hook_exact_vs_gold": sum(h["hook_exact"] for h in hk),
+    R["hook_summary"] = {"n": len(hk), "distinct_texts": len(texts), "all_print_reminder": all(h["reminder"] for h in hk),
+                         "events_recorded": sum(h["new_events"] for h in hk),
                          "p50": pct([h["s"] for h in hk], .5), "p95": pct([h["s"] for h in hk], .95), "nonzero_rc": sum(h["rc"] != 0 for h in hk)}
     print("hook:", R["hook_summary"])
 

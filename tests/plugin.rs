@@ -1,7 +1,7 @@
 //! OpenCode plugin: end-to-end coverage of the `--project` propagation bug fix (a
 //! project-mode setup must pass the same project key to the plugin's catalog lookup that
 //! the MCP server itself was started with), a syntax sanity check on the installed
-//! file, and runs of the plugin's catalog, prompt-suggestion, review and delegation hooks
+//! file, and runs of the plugin's catalog, search-reminder, review and delegation hooks
 //! under `node`, once through a harness that loads it the way OpenCode 1.x does and once
 //! the way OpenCode 2.x does. Placeholder-substitution and node-syntax unit tests live in
 //! `src/setup/plugin.rs`, next to the code they test.
@@ -126,7 +126,7 @@ fn global_mode_plugin_leaves_project_key_null_for_runtime_detection() {
     assert_valid_js(&plugin_path);
 }
 
-/// The driver for `plugin_injects_prompt_suggestions_and_treats_get_skill_as_work`: loads
+/// The driver for `plugin_injects_the_search_reminder_and_treats_get_skill_as_work`: loads
 /// the plugin the way OpenCode 1.x does (`readV1Plugin` in detect mode, then the legacy
 /// named-export fallback), runs it with a fake OpenCode client ("child" is a subagent of
 /// "top") and prints each session's system prompt as JSON.
@@ -262,7 +262,7 @@ console.log(JSON.stringify({ workAfterReview, workBeforeReview, workBeforeAgentP
 "#;
 
 /// Installs the plugin with a fake `skillvolution` binary (prints `CATALOG` for
-/// `hook session-start`, `SUGGESTED` for `hook prompt`, saving its stdin), lays out the
+/// `hook session-start`, `SUGGESTED` for `hook prompt`, which the plugin must never call), lays out the
 /// managed and unmanaged agent fixtures, and runs `driver` in `node` on a `.mjs` copy of
 /// the installed file. Returns the project directory and the JSON the driver printed, or
 /// `None` (the caller skips) when `node` isn't on PATH. Unix-only for the `#!/bin/sh`
@@ -478,18 +478,20 @@ fn assert_child_sessions_get_no_agents_block(temp: &tempfile::TempDir) {
 }
 
 /// Drives the installed plugin through the OpenCode 1.x loader: a top-level
-/// user message gets the skills `hook prompt` printed for it in that turn's system
+/// user message gets the fixed search reminder in that turn's system
 /// prompt, a subagent's message gets none, and a `get_skill` call counts as work that
 /// earns the review reminder once the turn goes idle. Skipped (not failed) when `node`
 /// isn't on PATH; unix-only for the `#!/bin/sh` fake binary.
 #[cfg(unix)]
 #[test]
-fn plugin_injects_prompt_suggestions_and_treats_get_skill_as_work() {
+fn plugin_injects_the_search_reminder_and_treats_get_skill_as_work() {
     let Some((temp, result)) = run_plugin_driver(PLUGIN_DRIVER) else {
         return;
     };
-    let stdin_log = temp.path().join("prompt-stdin.json");
-    assert_eq!(result["top"], serde_json::json!(["CATALOG", "SUGGESTED"]));
+    assert_eq!(
+        result["top"],
+        serde_json::json!(["CATALOG", skillvolution::hook::PROMPT_REMINDER])
+    );
     assert_eq!(result["child"], serde_json::json!(["CATALOG"]));
     assert_child_sessions_get_no_agents_block(&temp);
     let reminded = result["after"].as_array().unwrap().iter().any(|text| {
@@ -562,10 +564,7 @@ fn plugin_injects_prompt_suggestions_and_treats_get_skill_as_work() {
             .as_str()
         )
     );
-    let stdin: serde_json::Value = serde_json::from_slice(&fs::read(&stdin_log).unwrap()).unwrap();
-    assert_eq!(stdin["prompt"], "fix the flaky cargo tests");
-    assert_eq!(stdin["session_id"], "top");
-    assert_prompt_names_opencode(&temp);
+    assert_never_calls_hook_prompt(&temp);
     // Every top-level delegation is recorded (the binary tells the kinds apart), and
     // every reminder that fired.
     assert_eq!(
@@ -593,22 +592,12 @@ fn plugin_injects_prompt_suggestions_and_treats_get_skill_as_work() {
     );
 }
 
-/// The plugin's `hook prompt` calls name OpenCode, so its suggestions are recorded as
-/// OpenCode's.
+/// The plugin injects the fixed reminder itself: it never runs `hook prompt`, so the
+/// user's message never reaches the binary.
 #[cfg(unix)]
-fn assert_prompt_names_opencode(temp: &tempfile::TempDir) {
+fn assert_never_calls_hook_prompt(temp: &tempfile::TempDir) {
     let args = fs::read_to_string(temp.path().join("args.log")).unwrap();
-    let prompts: Vec<&str> = args
-        .lines()
-        .filter(|l| l.contains(" hook prompt"))
-        .collect();
-    assert!(!prompts.is_empty());
-    assert!(
-        prompts
-            .iter()
-            .all(|l| l.contains(" hook prompt --client opencode")),
-        "{prompts:?}"
-    );
+    assert!(!args.contains(" hook prompt"), "{args}");
 }
 
 /// The driver for `plugin_loads_and_works_under_the_opencode_2_loader`: checks the module
@@ -776,7 +765,7 @@ console.log(JSON.stringify({ subscribedTypes, subscribers: subscribers.size, top
 
 /// Drives the installed plugin through the OpenCode 2.x loader: the same file that 1.x
 /// loads through `server` validates against 2.x's `{id, setup}` schema, and its `setup`
-/// injects the catalog (`session.hook("context")`), the prompt's suggestions
+/// injects the catalog (`session.hook("context")`), the search reminder
 /// (`session.hook("prompt")`), and the review reminder after work or a delegation to a
 /// managed agent through `subagent`/`agent` (`tool.hook("execute.after")`) once the
 /// session's execution succeeds (`event.subscribe`). Skipped (not failed) when `node`
@@ -814,7 +803,10 @@ fn plugin_loads_and_works_under_the_opencode_2_loader() {
         ],
         "{result}"
     );
-    assert_eq!(result["top"], serde_json::json!(["CATALOG", "SUGGESTED"]));
+    assert_eq!(
+        result["top"],
+        serde_json::json!(["CATALOG", skillvolution::hook::PROMPT_REMINDER])
+    );
     assert_eq!(result["child"], serde_json::json!(["CATALOG"]));
     assert_child_sessions_get_no_agents_block(&temp);
     assert_eq!(
@@ -844,10 +836,7 @@ fn plugin_loads_and_works_under_the_opencode_2_loader() {
     assert_eq!(result["threw"], false);
     // The cleanup `setup` returns ends the event subscription.
     assert_eq!(result["subscribers"], 0, "{result}");
-    let stdin: serde_json::Value =
-        serde_json::from_slice(&fs::read(temp.path().join("prompt-stdin.json")).unwrap()).unwrap();
-    assert_eq!(stdin["prompt"], "fix the flaky cargo tests");
-    assert_prompt_names_opencode(&temp);
+    assert_never_calls_hook_prompt(&temp);
     // The failed delegation is not recorded; the client's own agent carries its model.
     assert_eq!(
         recorded_events(&temp),

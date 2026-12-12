@@ -16,7 +16,7 @@ pub fn session_start(vault: &Vault, project: Option<&str>) -> Result<String> {
 
 /// `session_start` for the `client` that emitted it, after the session-start agent
 /// upkeep for `project_dir` (`agent_session::upkeep`), recording a `session_start` event
-/// (the visible skills and whether the output was lean). A client that gets suggestions
+/// (the visible skills and whether the output was lean). A client that gets the reminder
 /// with each prompt (`ClientKind::suggests_per_prompt`) gets the lean form (see
 /// `lean_session_start`); the rest get the full skills catalog. An upkeep failure is
 /// reported like a hook error and the context is still returned. A `subagent` session
@@ -65,7 +65,7 @@ pub fn session_start_recorded(
 }
 
 /// The lean session context: a pointer to the vault instead of its skills, which the
-/// prompt hook suggests per request. Mentions `search_agents` when `delegates` (the
+/// per-prompt reminder points to. Mentions `search_agents` when `delegates` (the
 /// client has subagents and this is not a subagent session), then the agent upkeep
 /// `notices`.
 fn lean_session_start(visible: i64, delegates: bool, notices: Option<&str>) -> String {
@@ -76,8 +76,8 @@ fn lean_session_start(visible: i64, delegates: bool, notices: Option<&str>) -> S
     };
     let mut text = format!(
         "Skillvolution vault (shared procedural memory; {skills}). Before any non-trivial \
-         task, follow step 1 of the `evolution` skill: skills matching each request are \
-         suggested with it; otherwise run `search_skills`, writing `query` as that tool asks. Then \
+         task, follow step 1 of the `evolution` skill: run \
+         `search_skills`, writing `query` as that tool asks. Then \
          tell the user in one line which vault skill you are applying (id and version) or \
          that none matched. When you realize mid-task that you lack the know-how, follow \
          the `skill-acquisition` skill."
@@ -110,7 +110,7 @@ fn catalog(vault: &Vault, project: Option<&str>) -> Result<(String, i64)> {
     let mut text = String::from(
         "Skillvolution vault (shared procedural memory). Before any non-trivial task, follow \
          step 1 of the `evolution` skill: check this catalog (run `search_skills` if nothing \
-         here fits; matching skills are also suggested with each request), then tell the user \
+         here fits), then tell the user \
          in one line which vault skill you are applying (id and version) or that none \
          matched. When you realize mid-task that you lack the know-how, follow the \
          `skill-acquisition` skill.\n",

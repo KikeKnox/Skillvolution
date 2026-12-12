@@ -42,7 +42,8 @@ pub(crate) const ANSWER_TIME: Duration = Duration::from_millis(500);
 pub struct Waits {
     /// For the daemon to answer `Hello`: tells a hung daemon from a slow one.
     pub hello: Duration,
-    /// For the hook's score.
+    /// For the scoring of the CLI's publish check (it once bounded the per-prompt hook, which
+    /// no longer scores; the key is kept so old configs load).
     pub hook_score: Duration,
     /// For the MCP search, connecting and scoring.
     pub search: Duration,
@@ -96,8 +97,8 @@ fn waits_in(doc: &DocumentMut, path: &Path) -> Result<Waits> {
     };
     Ok(Waits {
         hello: wait("hello_wait_ms", 200)?,
-        // The p99 of a worst-case prompt (8 lines of 512 tokens) on the reference laptop,
-        // 2148 ms, times 1.5, rounded up to 50 ms (docs/plans/2026-12-10-system1-hook-results.md).
+        // The p99 of a worst-case text (8 lines of 512 tokens) on the reference laptop,
+        // 2148 ms, times 1.5, rounded up to 50 ms.
         hook_score: wait("hook_score_wait_ms", 3250)?,
         search: wait("search_wait_ms", 2000)?,
         compare: wait("compare_wait_ms", 30_000)?,
@@ -110,8 +111,7 @@ pub fn is_enabled() -> bool {
     enabled_waits().is_some()
 }
 
-/// The waits when `is_enabled`, else `None`, from one read of the config: the prompt hook
-/// asks on every prompt.
+/// The waits when `is_enabled`, else `None`, from one read of the config.
 pub fn enabled_waits() -> Option<Waits> {
     let path = config::config_path().ok()?;
     let doc = read_config(&path).ok()?;

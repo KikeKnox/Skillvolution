@@ -155,6 +155,15 @@ mod tests {
     }
 
     #[test]
+    fn prompt_reminder_matches_the_hook_text_exactly() {
+        let literal = serde_json::to_string(crate::hook::PROMPT_REMINDER).unwrap();
+        assert!(
+            TEMPLATE.contains(&format!("const PROMPT_REMINDER =\n  {literal};")),
+            "PROMPT_REMINDER in assets/opencode/skillvolution.js must equal hook::PROMPT_REMINDER"
+        );
+    }
+
+    #[test]
     fn raw_template_is_valid_js_before_substitution() {
         // Placeholders are bare identifiers, which `node --check` accepts: it only
         // parses syntax, it doesn't resolve them.

@@ -239,9 +239,9 @@ skillvolution hook session-start [--client CLIENT] [--project KEY]
 
 Prints the session-start context. The form follows `--client`, with no configuration:
 
-- **Lean** for clients that get suggestions with each prompt (Claude Code, OpenCode, Devin
-  CLI, Codex CLI, Gemini CLI): a short instruction to use the vault (skills matching each
-  request are suggested with it; otherwise run `search_skills`; follow `skill-acquisition`
+- **Lean** for clients that get the search reminder with each prompt (Claude Code, OpenCode, Devin
+  CLI, Codex CLI, Gemini CLI): a short instruction to use the vault (run `search_skills`;
+  follow `skill-acquisition`
   when the know-how is missing), the number of published skills visible to the project (or
   `no published skills are visible to this project yet`). It lists no skills and no agents.
   For Claude Code and OpenCode, a top-level session also gets a line to run `search_agents`
@@ -275,41 +275,21 @@ envelope as Claude Code, which the plugin parses. `--project` resolves like `ser
 skillvolution hook prompt [--client CLIENT] [--project KEY]
 ```
 
-Prompt-time retrieval. Reads the client's prompt-submit payload on stdin and uses its
-`prompt` string (a payload without one prints nothing; invalid JSON is
-reported on stderr). With System 1 enabled it first asks the daemon, only if one is
-already running (the hook never starts it): every skill scoring 0.200 or more is
-suggested with its score, no count cap. If System 1 is disabled, not running or not
-ready, fails, or does not answer within `hook_score_wait_ms` (and `hello_wait_ms` to
-connect; see [configuration.md](configuration.md#system-1)), it uses the vault's keywords:
-up to 16, with no word lists (filler and generic words come from the vault's own
-frequency statistics; accents folded, tokens under 3 characters (bar 2-letter tech terms
-such as `ci`, `go`, `js`, `db`, matched as whole words) or over 30 bytes, and repeats
-dropped). Nothing is searched when fewer than 2 remain, or when the prompt is not in the
-vault's language: there is no Spanish dictionary, so without System 1 such prompts get no
-suggestion. Otherwise it searches the vault (project-scoped like `serve`), reads hits
-down to those scoring half the top hit's score, keeps those where at least 2 distinct
-non-generic keywords match the id, tags, or description in 2 different places (a whole
-id, a whole tag such as `docker-compose`, and each description token count as one
-place each), and with either engine drops any whose current version has 2 or more net
-failures (failed minus helped) or 2 or more net `not_applicable` reports. Prints, when
-at least one remains,
-`{"hookSpecificOutput":{"hookEventName":EVENT,"additionalContext":…}}` where the context
-is `Skillvolution: vault skills matching this request:`, one
-`- ID vN: DESCRIPTION [helped H, failed F]` line per skill (with `(score S)` after the
-version when System 1 ranked it), and an instruction to call
-`get_skill` for the best match, tell the user which skill (id and version) is applied,
-and call `report_skill_outcome` afterwards. Prints nothing when no skill is relevant.
-A searched prompt records a `suggest` event with `engine` (`system1` or `lexical`); a
-prompt that was not searched records none.
+A fixed reminder, printed on every prompt. The client's payload is drained from stdin and
+ignored: the prompt is never parsed, scored, searched or stored, no event is recorded and
+the vault is not read for it. Prints
+`{"hookSpecificOutput":{"hookEventName":EVENT,"additionalContext":…}}` where the context is
+always `Skillvolution: if this task is not trivial, first call search_skills (query in
+English, as the tool asks) and get_skill any clear match; before delegating to a subagent,
+call search_agents.` (Measured on 48 tasks: this fixed reminder made agents search more
+often than the earlier prompt-matching hook, and load the right skill as often.)
 
 `--client` (default `claude-code`) picks `EVENT`: `UserPromptSubmit` for `claude-code`,
 `codex`, `devin` and `opencode`; `BeforeAgent` for `gemini`. `cursor` is rejected (`this client's
 prompt hook cannot inject context` on stderr, exit 0), since Cursor's
 `beforeSubmitPrompt` cannot add context. `--project` resolves like `serve`'s. The
-OpenCode plugin calls this subcommand itself as `--client opencode` with
-`{"prompt": …, "session_id": …}` on stdin, so its `suggest` events are OpenCode's. Exit
-code is always `0`.
+OpenCode plugin injects the same text itself, without calling the binary. Exit code is
+always `0`.
 
 ### hook tool-use
 
@@ -457,7 +437,7 @@ with its outcomes, loads, search-index row, and its usage telemetry: the events,
 counts and lifetime totals recorded for that id (for `--version N`, only that version's;
 rows with no version belong to the id as a whole and go with a full purge), so `telemetry
 history ID` no longer shows it and a skill later published under the same id starts with
-no usage. Other events that merely mention the id in their data (a `suggest` event's list)
+no usage. Other events that merely mention the id in their data (a `suggest` event's list, recorded by older versions)
 are kept and age out with the 180-day retention. Deletes the row(s) immediately, then compacts
 the file (secure_delete, VACUUM, WAL checkpoint) so purged content doesn't linger on
 disk. Compaction can't complete while another connection (an AI client's MCP server)

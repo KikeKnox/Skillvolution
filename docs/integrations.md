@@ -33,7 +33,7 @@ file" below, it means all four. The `AGENTS.md`/`GEMINI.md` marker block and the
 Cursor rule mention `skill-acquisition`, `skill-evaluation` and `agent-evaluation`.
 
 Retrieval happens in two hooks: `session-start` (a lean note, or the full catalog for
-Cursor) and `prompt` (skills matching each submitted prompt, see
+Cursor) and `prompt` (a fixed search reminder, never reading the prompt; see
 [architecture.md](architecture.md#prompt-hook)). `prompt` is wired as
 `UserPromptSubmit` for Claude Code, Codex, and Devin, `BeforeAgent` for Gemini CLI,
 via the plugin's `chat.message` for OpenCode 1.x (`session.hook("prompt")` on 2.x), and not at all for Cursor.
@@ -110,10 +110,10 @@ newer than the latest successful review, the hook prints
 and Claude continues the same turn; `stop_hook_active` prevents repeat
 blocking.
 
-**Prompt suggestions**: `UserPromptSubmit` runs `hook prompt` with the prompt on
-stdin and prints
+**Search reminder**: `UserPromptSubmit` runs `hook prompt`, which drains the payload on
+stdin without reading it and prints
 `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":...}}`
-when a vault skill matches, nothing otherwise.
+with the same fixed reminder every time.
 
 **`setup --remove`**: deletes the four skill files (and their directories once empty;
 a file without its marker is skipped with a note), strips the three hook entries
@@ -161,7 +161,7 @@ never recreated.
 
 **OpenCode 1.x and 2.x**: the same `plugins/skillvolution.js` loads in both. 1.x runs its `server`
 hooks (`experimental.chat.system.transform`, `chat.message`, `tool.execute.after`, `event`). 2.x runs
-`setup`, which registers `session.hook("context")` (session-start note), `session.hook("prompt")` (suggestions),
+`setup`, which registers `session.hook("context")` (session-start note), `session.hook("prompt")` (search reminder),
 `tool.hook("execute.after")` (work and delegations) and `event.subscribe` (turn ends). Behavior is the same.
 
 **Reminder behavior** (plugin, not hooks): the plugin injects the session-start note
@@ -170,11 +170,8 @@ into the system prompt, tracks work (`edit`, `write`, `multiedit`, `patch`,
 `publish_skill`, `publish_agent` or `report_skill_outcome`) per top-level session — a subagent session's
 file edits count toward the parent, but its own `get_skill` loads and reports do not (it reports
 its skills itself) — and appends a reminder to the next turn after unreviewed
-work. For each new user message, the `chat.message` hook (2.x: `session.hook("prompt")`) runs `hook prompt` (the
-message's non-synthetic text parts as `{"prompt": ...}` on stdin, `--project KEY` in
-project setups, a 15-second timeout) and the plugin appends the suggestions to that
-turn's system prompt; subagent sessions get none, and a failed lookup only costs that
-turn's suggestions. The plugin never spawns its own prompt turn, retries session-start
+work. For each new user message, the `chat.message` hook (2.x: `session.hook("prompt")`) makes the plugin append the fixed search reminder (its own copy of the text `hook prompt` prints; the message text is never read or sent anywhere) to that
+turn's system prompt; subagent sessions get none. The plugin never spawns its own prompt turn, retries session-start
 load failures, and strips an inherited `CLAUDE_PROJECT_DIR` from the child environment.
 Every call names `--client opencode`, so the telemetry attributes it to OpenCode: each
 top-level `task`/`subagent` delegation is recorded through `hook delegation` and each
@@ -306,7 +303,7 @@ entry has no `trust` key — a `trust: false` you set survives reruns.
 **Reminder behavior**: flag-tracked like Devin. Work tools:
 `write_file`, `replace`, and `get_skill` (the `AfterTool` matcher covers
 `mcp_skillvolution_.*`); `AfterAgent` is the stop event. `BeforeAgent` runs `hook prompt`
-(input field `prompt`); its `additionalContext` is appended to the prompt for that turn only.
+(the payload is ignored); its `additionalContext` is appended to the prompt for that turn only.
 
 **Unverified**: hook events (`BeforeAgent`/`AfterTool`/`AfterAgent`) and the
 `mcp_skillvolution_*` tool naming not verified against a live Gemini
@@ -346,7 +343,7 @@ added only when the file doesn't already carry it:
 **Reminder behavior**: flag-tracked like Devin. Work tools: `Write` and `get_skill`
 (the `postToolUse` matcher covers `MCP:skillvolution_.*`).
 
-**No prompt hook**: unlike the other clients, Cursor gets no per-prompt suggestions.
+**No prompt hook**: unlike the other clients, Cursor gets no per-prompt reminder.
 Its `beforeSubmitPrompt` hook can only allow the prompt or block it
 (`continue`/`user_message`) and has no field to add context for the model, so there is
 nothing for `hook prompt` to return (`hook prompt --client cursor` is rejected).

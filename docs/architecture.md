@@ -31,7 +31,7 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `hook/` | The hook implementations, split by job: `mod.rs` (re-exports), `suggest.rs` (System 1 first, then prompt keywords, relevance gate, `prompt`), `session.rs` (`session-start` catalog), `reminder.rs` (Stop and review reminders, Claude transcript scan, work/delegation tools), `clients.rs` (Devin and the flag-tracked clients: `tool-use`, `stop`, `session-end`, `approve`) |
+| `hook/` | The hook implementations, split by job: `mod.rs` (re-exports), `suggest.rs` (the lexical keyword filters and relevance gate behind the MCP lexical fallbacks; no hook calls it), `session.rs` (`session-start` catalog), `reminder.rs` (Stop and review reminders, Claude transcript scan, work/delegation tools), `clients.rs` (Devin and the flag-tracked clients: `tool-use`, `stop`, `session-end`, `approve`) |
 
 ### Vault
 
@@ -167,19 +167,11 @@ install` downloads into `~/.skillvolution/system1/bin/`; both crates share one v
   an independent rediscovery may score lower. Without System 1 (disabled, not running, failing)
   the comparison is lexical and carries no `similarity`.
 - **Waits.** `[system1]` in `config.toml` may set `hello_wait_ms` (200), `hook_score_wait_ms`
-  (3250: the measured worst case, a prompt at the 8 chunk cap, p99 on a Ryzen 7 7435HS,
-  times 1.5) and `search_wait_ms` (2000) and `compare_wait_ms` (30000: `compare_candidate` and the publish check wait for a cold daemon, since a lexical answer there publishes duplicates), integers from 1 to 60000, read by `system1::Waits`.
+  (3250, once the per-prompt hook's scoring wait; now only the publish check's deadline, and
+  still accepted so old configs load) and `search_wait_ms` (2000) and `compare_wait_ms` (30000: `compare_candidate` and the publish check wait for a cold daemon, since a lexical answer there publishes duplicates), integers from 1 to 60000, read by `system1::Waits`.
   An invalid value disables System 1 (the callers go lexical) and `system1 status` and
   `doctor` name the key and file.
-- **Hook.** `hook prompt` calls `suggest::system1_skills` first when System 1 is enabled: it
-  connects without ever spawning the daemon, requires a ready model, sends the prompt (cut
-  to 8 chunks of 512 tokens, 16,384 characters) with the ids and versions of the skills
-  visible to the project, and takes every skill scoring 0.200 or more, with its score, no
-  count cap, minus those the net-failure and net-not-applicable filters exclude. Any
-  failure, a `NotReady`, or a wait longer than `hook_score_wait_ms` returns to the lexical
-  path at once, never retrying. The daemon wait is at most `hello_wait_ms +
-  hook_score_wait_ms`; the vault listing and the lexical fallback are extra. The `suggest`
-  event records `engine` (`system1` or `lexical`).
+- **Hook.** None: `hook prompt` does not use System 1 (see [Prompt hook](#prompt-hook)).
 - **Update.** `update` runs the new binary's `system1 install` when System 1 is
   installed, so client and daemon never differ in version.
 
@@ -259,91 +251,49 @@ The reminder text is `STOP_REASON` in `hook/reminder.rs`: it asks for `report_sk
 
 `session-start` prints a JSON payload: `hookSpecificOutput.additionalContext` for Claude Code,
 Devin, Codex, Gemini, and OpenCode, `additional_context` for Cursor. The form follows
-`--client`, with no configuration. Clients that get suggestions with each prompt (Claude Code,
-OpenCode, Devin, Codex, Gemini) get the lean form: a note to use the vault (suggested skills
-come with each request, otherwise run `search_skills`; follow `skill-acquisition` when the
+`--client`, with no configuration. Clients that get the search reminder with each prompt (Claude Code,
+OpenCode, Devin, Codex, Gemini) get the lean form: a note to use the vault (run
+`search_skills`; follow `skill-acquisition` when the
 know-how is missing) and the number of published skills visible to the project. It lists no
 skills and no agents. A top-level session of a client with subagents (Claude Code, OpenCode)
 also gets a line to run `search_agents` before delegating and `install_agent` for a match, and
 the agent upkeep notices described under [Agents](#agents) (updated agent files, with a restart
 note when needed, and updates held for `agents sync`). A subagent session gets neither. Cursor
-has no per-prompt suggestions, so it gets the full form: the same header plus up to 30 visible
+has no per-prompt reminder, so it gets the full form: the same header plus up to 30 visible
 skills by track record. The `session_start` event records `lean`.
 
 ### Prompt hook
 
-`hook prompt` is prompt-time retrieval: SessionStart runs before the task is known, so
-the session start alone rarely surfaces the right skill. The hook reads the payload's `prompt`
-field and runs, in `hook/suggest.rs`:
+`hook prompt` prints a fixed reminder, the same text on every prompt, and never reads the
+prompt: it drains stdin (so the client's pipe never breaks), validates the project and
+client, and prints `hookSpecificOutput.additionalContext` with the client's event name
+(`UserPromptSubmit` for Claude Code, Codex, and Devin; `BeforeAgent` for Gemini CLI):
 
-0. **System 1** — when enabled (see [System 1](#system-1)), the hook first asks the running
-   daemon; every skill at 0.200 or more is the result, with its score, then jump to step 7.
-   Not installed, disabled, not running, not ready, a failed or late answer: steps 1 to 6.
-1. **Keywords** — split on non-alphanumerics, lowercase and fold Latin diacritics (the
-   same folding FTS5's `remove_diacritics 2` does), then drop tokens shorter than 3
-   characters (except 2-letter tech terms such as `ci`, `go`, `js`, `ui`, `db` that are
-   whole vault terms, matched as whole words only) or longer than 30 bytes (hashes, paths),
-   vault filler, and repeats. First-seen order, capped at 16 keywords. Filler and
-   language come from `VocabStats` (`Vault::vocab_stats`: for each term, how many skills
-   contain it, from the FTS5 vocabulary of the index), not from word lists: a word in at
-   least `STOP_FRACTION` (0.6) of the skills is dropped ("use" and "when" start every
-   description); a prompt where fewer than `LANGUAGE_FRACTION` (0.7) of its words of 3+
-   characters are vault terms is in another language and has no keywords (FTS would
-   prefix-match its words to unrelated English: "para" → "parallel"). The fractions were
-   chosen on the calibration set; they apply from `MIN_STATS_SKILLS` (10) skills up. In a
-   vault of 3 to 9 skills a word every skill contains is dropped; below 3 nothing is. The
-   statistics count the whole index (deprecated and other projects' skills included).
-2. **Minimum** — fewer than 2 keywords means no search and no output (no `suggest` event
-   either: `searched` is false, as for a prompt in another language).
-3. **Search** — the keywords go through the normal `search` (project-scoped, outcome
-   ranked), reading pages of 100 hits until one scores below the cutoff.
-4. **Cutoff** — a hit scoring below half the top hit's ranked score is dropped: it matched
-   a word or two where the top hit matched the gist, and such hits are what crowded
-   suggestions with same-domain skills. The score rides along on `SkillMetadata`
-   (`#[serde(skip)]`, never serialized).
-5. **Gate** — bm25 depends on the whole corpus, so a hit is re-checked against its own
-   metadata: at least 2 distinct non-generic keywords must match its id, tags, or
-   description, in at least 2 different *places*. A place is the whole id, one whole
-   tag, or one distinct whitespace-separated description token, deduplicated, so
-   "docker compose" matching only the tag `docker-compose` (or a hyphenated id, or
-   `ipfs-http-client` in a tag and the description) counts once. Prompt words match as
-   FTS does (a prefix, or the whole word under 3 characters); two forms of one word
-   (equal up to a plural or -ing/-ed ending, or one a 5+ character prefix of the other:
-   "deploy deployment") are one keyword. A word in at least `GENERIC_FRACTION` (0.25) of
-   the skills ("fix", "test") still goes to search but never counts: it says nothing about
-   which procedure applies. A body-only match fails.
-6. **Unfit skills** — a skill whose current version has net failures (`failed - helped`)
-   of 2 or more, or net not-applicable reports (`not_applicable - helped`) of 2 or more
-   (its description triggers on tasks it doesn't fit), is never suggested, whichever
-   engine ranked it. Both use the current version's counts only, so a republished version
-   gets a fresh chance; an explicit `search_skills` still finds the skill. There is no
-   cap on how many skills are suggested: the model picks.
-7. **Output** — `Skillvolution: vault skills matching this request:` followed by one
-   `- id vN: description [helped H, failed F]` line per skill (`- id vN (score S): …` from
-   System 1) and an instruction to call `get_skill` for the best match, say in one line
-   which skill is applied (or that none fits), and call `report_skill_outcome` afterwards.
-   Printed as `hookSpecificOutput.additionalContext` with the client's event name
-   (`UserPromptSubmit` for Claude Code, Codex, and Devin; `BeforeAgent` for Gemini CLI).
-   When nothing is relevant nothing is printed, so the client adds nothing. The `suggest`
-   event records `engine` (`system1` or `lexical`), ids, versions and scores, never the
-   prompt.
+> Skillvolution: if this task is not trivial, first call search_skills (query in English, as
+> the tool asks) and get_skill any clear match; before delegating to a subagent, call
+> search_agents.
 
-There is no Spanish to English translation: without System 1, a prompt in a language
-other than the vault's gets no lexical suggestion (the model searches in English).
+The text is `hook::PROMPT_REMINDER`. No vault read, no System 1 call, no event: nothing
+about the prompt is processed or stored. This replaced a hook that searched the vault with
+the prompt (System 1, then keywords and a relevance gate) and suggested the skills it found.
+On 48 tasks with 3 variants, the fixed reminder made the agent search on 47 and load the
+right skill on 28 of 32; the matching hook, 17 and 26 of 32: when it suggested wrong skills
+the agent stopped searching. Old vaults keep their `suggest` rows, still readable in
+telemetry; no new ones are written.
 
 Cursor is not wired: its `beforeSubmitPrompt` can only allow or block the prompt, with
 no field that adds context, so `hook prompt --client cursor` fails (stderr, exit 0,
-like every hook). OpenCode has no hook config; its plugin calls `hook prompt` from the
-`chat.message` hook for each top-level user message (as `--client opencode`) and appends
-the result to that turn's system prompt. Devin's `UserPromptSubmit` payload follows its docs but is
-unverified against a live session.
+like every hook). OpenCode has no hook config; its plugin holds a copy of the same text
+(a test checks it equals `PROMPT_REMINDER`) and appends it to the system prompt of each
+top-level user message's turn, without calling the binary or reading the message. Devin's
+`UserPromptSubmit` payload follows its docs but is unverified against a live session.
 
 ## MCP tool changes for accountability
 
 `get_skill` results carry a `next` field instructing the agent to apply the procedure
 only as far as it fits, verify it with the Verification section, and call
 `report_skill_outcome` with the loaded id and version. The tool descriptions and the
-`initialize` instructions mention per-request suggestions, the one-line "which skill I
+`initialize` instructions mention the one-line "which skill I
 am applying" statement, the `skill-acquisition` skill, and that publication requires a
 fresh subagent following `skill-evaluation` (`agent-evaluation` for `publish_agent`).
 
@@ -372,7 +322,7 @@ have the evaluator follow `skill-evaluation`.
 
 Subagent definitions live in the same vault as skills (`skills.kind = 'agent'`, metadata in
 `revisions.meta`) and share versioning, scope, outcomes and export/import. They are excluded from
-`search_skills`, the full SessionStart catalog (Cursor) and prompt suggestions (`search()` is
+`search_skills`, the full SessionStart catalog (Cursor) (`search()` is
 skills only; `search_kind` selects by kind). They have their own surface: `list --kind agent` on the
 CLI and the MCP tools `search_agents`, `install_agent`, `list_models` and `publish_agent`
 (`mcp_agents.rs`; none returns an agent's body, and `get_skill` refuses an agent id). The MCP

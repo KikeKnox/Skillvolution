@@ -1,17 +1,10 @@
-use super::clients::session_of;
-use crate::{
-    clients::ClientKind,
-    system1::{Client, Scored, Waits, score},
-    vault::{Event, SkillMetadata, Vault, VocabStats},
-};
+//! Lexical skill relevance: the keyword filters and the relevance gate behind the MCP
+//! lexical search paths and the evaluation. No hook calls them: the per-prompt hook is a
+//! fixed reminder that never reads the prompt. "Prompt" below means the query text.
+
+use crate::vault::{SkillMetadata, Vault, VocabStats};
 use anyhow::Result;
-use serde_json::Value;
-use serde_json::json;
-use skillvolution_system1::protocol::Kind;
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::Write as _,
-};
+use std::collections::HashSet;
 
 /// Prompt retrieval limits: at most `PROMPT_TERMS` keywords of at most
 /// `MAX_TERM_BYTES` each (16 * 30 bytes plus separators stays under `search`'s
@@ -33,10 +26,6 @@ const MAX_NET_FAILURES: i64 = 2;
 /// fit, so its description triggers wrongly. Search ranking ignores not_applicable, so
 /// an explicit search still finds it.
 const MAX_NET_NOT_APPLICABLE: i64 = 2;
-/// The most of a prompt System 1 is sent: its embedder reads at most 8 chunks of 512 tokens,
-/// of about 4 characters each, so the rest would never be used.
-const PROMPT_CAP_CHARS: usize = 8 * 512 * 4;
-
 /// Filters from the vault's own vocabulary (`VocabStats`), in place of hand-kept word
 /// lists, chosen on the calibration set for the best English recall at no more false
 /// positives than the lists had (docs/plans/2026-12-10-system1-hook-results.md).
@@ -294,181 +283,4 @@ fn gated_hits(
         .filter(|skill| skill.score >= RELATIVE_CUTOFF * top)
         .filter(|skill| clears_gate(&keywords, skill))
         .collect())
-}
-
-/// Prompt-submit hook: the context naming the vault skills that match the prompt in
-/// the `prompt` field of `input` (the field Claude Code, Codex, Devin, and Gemini CLI
-/// all use), or `None` when nothing is relevant, so the client adds nothing. With
-/// `system1` (its waits, when enabled) a running daemon ranks the skills; otherwise, or
-/// when it cannot answer in time, the lexical search does.
-pub fn prompt(
-    vault: &Vault,
-    project: Option<&str>,
-    input: &str,
-    system1: Option<&Waits>,
-) -> Result<Option<String>> {
-    Ok(suggest(vault, project, input, system1)?.text)
-}
-
-/// `prompt`, recording a `suggest` event (the engine, and the ids and scores suggested,
-/// never the prompt) for the `client` that emitted it. A prompt that was searched but
-/// matched nothing records an empty list: what goes unmatched is the signal.
-pub fn prompt_recorded(
-    vault: &Vault,
-    project: Option<&str>,
-    input: &str,
-    client: ClientKind,
-    system1: Option<&Waits>,
-) -> Result<Option<String>> {
-    let suggestion = suggest(vault, project, input, system1)?;
-    if suggestion.searched {
-        let session = serde_json::from_str::<Value>(input)
-            .ok()
-            .and_then(|input| session_of(&input).map(str::to_owned));
-        vault.log_event(
-            Event::new("suggest")
-                .client(Some(client))
-                .project(project)
-                .session(session.as_deref())
-                .data(json!({
-                    "engine": suggestion.engine,
-                    "suggested": suggestion.skills
-                        .iter()
-                        .map(|skill| json!({
-                            "id": skill.id,
-                            "version": skill.version,
-                            "score": skill.score,
-                        }))
-                        .collect::<Vec<_>>(),
-                })),
-        );
-    }
-    Ok(suggestion.text)
-}
-
-/// What the prompt hook found for a prompt.
-struct Suggestion {
-    /// The context to inject; `None` when nothing is relevant.
-    text: Option<String>,
-    skills: Vec<SkillMetadata>,
-    /// Whether the prompt was searched at all: System 1 scored it, or it had enough
-    /// keywords for the lexical search.
-    searched: bool,
-    /// `"system1"` or `"lexical"`: which one ranked `skills`.
-    engine: &'static str,
-}
-
-fn suggest(
-    vault: &Vault,
-    project: Option<&str>,
-    input: &str,
-    system1: Option<&Waits>,
-) -> Result<Suggestion> {
-    let input: Value = serde_json::from_str(input)?;
-    let Some(prompt) = input["prompt"].as_str() else {
-        return Ok(Suggestion {
-            text: None,
-            skills: Vec::new(),
-            searched: false,
-            engine: "lexical",
-        });
-    };
-    // As the MCP search, a blank text is not System 1's to score.
-    if let Some(waits) = system1
-        && !prompt.trim().is_empty()
-        && let Some(skills) = system1_skills(vault, project, prompt, waits)
-    {
-        return suggestion(skills, true, "system1");
-    }
-    let stats = vault.vocab_stats()?;
-    let terms = keywords(prompt, &stats);
-    let searched = terms.len() >= MIN_PROMPT_TERMS;
-    let skills = gated_hits(vault, project, terms, &stats)?;
-    suggestion(skills, searched, "lexical")
-}
-
-/// The skills System 1 scores at or above `THRESHOLD` for `prompt`, best first, with their
-/// shown score, except those `reported_unfit`; `None`, for the lexical path, on any failure:
-/// no daemon is running, its model is not loaded, it does not score within `waits`, or the
-/// vault cannot be named or listed. A prompt runs one score and waits for nothing more: the
-/// hook never starts the daemon and never asks twice, so it waits on the daemon at most
-/// `waits.hello + waits.hook_score` (the vault listing and the lexical fallback come on top).
-fn system1_skills(
-    vault: &Vault,
-    project: Option<&str>,
-    prompt: &str,
-    waits: &Waits,
-) -> Option<Vec<SkillMetadata>> {
-    let mut client = Client::connect(vault.path()?, waits.hello).ok()?;
-    if !client.ready() {
-        return None;
-    }
-    let prompt = prompt
-        .char_indices()
-        .nth(PROMPT_CAP_CHARS)
-        .map_or(prompt, |(end, _)| &prompt[..end]);
-    let visible = score::visible_skills(vault, project, prompt).ok()?;
-    let scored = client.score(
-        prompt,
-        &score::items(&visible),
-        Kind::Skill,
-        waits.hook_score,
-    );
-    let Ok(Scored::Scores(scores)) = scored else {
-        return None;
-    };
-    let mut by_id: HashMap<String, SkillMetadata> = visible
-        .into_iter()
-        .map(|skill| (skill.id.clone(), skill))
-        .collect();
-    let skills = score::matches(scores)
-        .into_iter()
-        .filter_map(|(id, score)| {
-            let mut skill = by_id.remove(&id)?;
-            skill.score = score;
-            Some(skill)
-        })
-        .filter(|skill| !reported_unfit(skill))
-        .collect();
-    Some(skills)
-}
-
-/// The hook's answer for `skills`, ranked by `engine`: a context naming them, with System 1's
-/// scores, and the instruction to load the best and report on it.
-fn suggestion(
-    skills: Vec<SkillMetadata>,
-    searched: bool,
-    engine: &'static str,
-) -> Result<Suggestion> {
-    if skills.is_empty() {
-        return Ok(Suggestion {
-            text: None,
-            skills,
-            searched,
-            engine,
-        });
-    }
-    let mut text = String::from("Skillvolution: vault skills matching this request:\n");
-    for skill in &skills {
-        write!(text, "- {} v{}", skill.id, skill.version)?;
-        if engine == "system1" {
-            write!(text, " (score {:.3})", skill.score)?;
-        }
-        writeln!(
-            text,
-            ": {} [helped {}, failed {}]",
-            skill.description, skill.helped, skill.failed
-        )?;
-    }
-    text.push_str(
-        "Before starting, call get_skill for the best match and tell the user in one line \
-         which vault skill you are applying (id and version), or that none fits. After \
-         applying it, call report_skill_outcome.",
-    );
-    Ok(Suggestion {
-        text: Some(text),
-        skills,
-        searched,
-        engine,
-    })
 }

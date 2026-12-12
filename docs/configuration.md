@@ -106,7 +106,7 @@ warning.
 [system1]
 enabled = true
 hello_wait_ms = 200         # optional: connecting to the daemon and asking if its model is loaded
-hook_score_wait_ms = 3250   # optional: the per-prompt hook's one scoring request
+hook_score_wait_ms = 3250   # optional: the scoring deadline of the publish check (the per-prompt hook no longer scores)
 search_wait_ms = 2000       # optional: search_skills / search_agents
 compare_wait_ms = 30000     # optional: compare_candidate and the publish check, which wait for a cold daemon to load its model
 ```
@@ -121,13 +121,13 @@ binary at
 `~/.skillvolution/system1/bin/`: enabled without it, the search stays lexical. The model
 lives in `~/.skillvolution/system1/models/`.
 
-The three `*_wait_ms` keys are how long each caller waits for the daemon, in milliseconds,
-integers from 1 to 60000; the values above are the defaults. `hook_score_wait_ms` is the
-measured worst case (p99 on a Ryzen 7 7435HS, prompts at the 16,384-character limit) times
-1.5. If the hook feels slow on very long prompts on your machine, lower it: those prompts
-use the keyword path instead. An invalid value only disables System 1 (searches and the hook
-go lexical); `skillvolution system1 status` and `doctor` name the key and the file. The
-per-prompt hook uses System 1 only when it is already running; it never starts it.
+The `*_wait_ms` keys are how long each caller waits for the daemon, in milliseconds,
+integers from 1 to 60000; the values above are the defaults. The per-prompt hook does not
+use System 1 any more (it prints a fixed reminder and never reads the prompt), so
+`hook_score_wait_ms` no longer affects it; it is still accepted, so old configs load, and now
+only bounds the scoring of the check `publish_skill` runs from the CLI. An invalid value only
+disables System 1 (searches go lexical); `skillvolution system1 status` and `doctor` name the
+key and the file.
 
 ## Project key
 
