@@ -1,6 +1,6 @@
 use super::{
     AgentChange, FileState, Target, file_state,
-    models::{model_for, tier_models},
+    models::{allowed_models, model_for},
     plan::{
         backup_note, configured_targets, contains_marker, double_install_warning, is_current, plan,
     },
@@ -54,8 +54,8 @@ pub struct InstallOptions<'a> {
     pub force: bool,
     /// Write only for this client instead of every configured one.
     pub client: Option<Target>,
-    /// This model instead of the tier's best one; it must be one of `tier_models` on
-    /// every client written.
+    /// This model instead of the tier's best one; it must be one of `allowed_models` (the
+    /// tier's or a higher tier's) on every client written.
     pub model: Option<&'a str>,
 }
 
@@ -82,8 +82,9 @@ pub struct InstalledFile {
     pub model: Option<String>,
 }
 
-/// The model `target` writes for `tier`: the tier's best, or `requested` when it is one of
-/// the tier's models there.
+/// The model `target` writes for `tier`: the tier's best, or `requested` when it is an
+/// enabled model of the tier or of a higher tier there (the tier is the agent's minimum),
+/// with the effort of that model's own tier entry.
 fn chosen_model(
     stored: &[ClientModel],
     target: Target,
@@ -93,7 +94,7 @@ fn chosen_model(
     let Some(requested) = requested else {
         return Ok(model_for(stored, target, tier));
     };
-    let models = tier_models(stored, target, tier);
+    let models = allowed_models(stored, target, tier);
     if let Some(found) = models.iter().find(|m| m.model == requested) {
         return Ok(Some((found.model.clone(), found.effort.clone())));
     }
@@ -106,7 +107,7 @@ fn chosen_model(
         );
     }
     bail!(
-        "`{requested}` is not an enabled {} {tier} model; use one of: {} (see list_models)",
+        "`{requested}` is not an enabled {} model of tier {tier} or higher; use one of: {} (see list_models)",
         target.display_name(),
         models
             .iter()
@@ -412,4 +413,47 @@ pub fn remove_with_changes(
     setup::write_all(edits)?;
     lines.extend(exclude_from_git(project_dir, &deleted, false));
     Ok((lines, missing, changes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::ClientModel;
+
+    fn row(tier: &str, model: &str, effort: &str) -> ClientModel {
+        ClientModel {
+            client: "claude-code".into(),
+            provider: String::new(),
+            model: model.into(),
+            tier: tier.into(),
+            effort: Some(effort.into()),
+            priority: 0,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_higher_tier_model_is_accepted_with_its_own_effort() {
+        let got = chosen_model(&[], Target::ClaudeCode, "mid", Some("opus"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, ("opus".to_owned(), Some("high".to_owned())));
+        let stored = [row("high", "big", "max"), row("mid", "sonnet", "low")];
+        let got = chosen_model(&stored, Target::ClaudeCode, "mid", Some("big"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, ("big".to_owned(), Some("max".to_owned())));
+    }
+
+    #[test]
+    fn a_lower_tier_model_is_refused_and_the_message_lists_tier_and_higher_models() {
+        let err = chosen_model(&[], Target::ClaudeCode, "mid", Some("haiku"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`haiku`") && err.contains("sonnet, opus"),
+            "{err}"
+        );
+        assert!(!err.contains("use one of: sonnet, opus, haiku"), "{err}");
+    }
 }

@@ -25,7 +25,9 @@ pub use install::{
     remove_with_changes,
 };
 pub use marker::{FileState, Marker, file_state, managed_files};
-pub use models::{TierModel, current_effort, model_for, model_warning, models_table, tier_models};
+pub use models::{
+    TierModel, allowed_models, current_effort, model_for, model_warning, models_table, tier_models,
+};
 pub use plan::{
     claude_agent_dirs, configured_targets, install_scope, is_outdated, managed_agent_version,
 };

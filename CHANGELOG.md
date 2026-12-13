@@ -11,9 +11,13 @@ release tooling uses the heading as the GitHub release title.
 
 - Global `skillvolution setup`, and so the installers, now offers System 1 when it is not installed: a `[Y/n]` question on a terminal (default yes), or an install without a terminal or under `SKILLVOLUTION_NO_INPUT`. `SKILLVOLUTION_SYSTEM1=0` skips it and `=1` installs it without asking. A failed install only warns, and an installed System 1 (enabled or not) is left alone.
 
+### Changed
+
+- A vault agent's tier is now its minimum model level (`high` above `mid` above `low`), not a fixed one: the file still gets the tier's best enabled model, but a single delegation may pass the model of the tier or of a higher one when the task justifies the cost. The tier records the cheapest level that does the job well, so one hard task does not raise it. `evolution` v22 tells the delegating agent so, and `list_models`' description says it too. `install_agent` accepts a model of the agent's tier or a higher one and refuses a lower one, and `agents sync` keeps such a pin. `agent-evaluation` v4 tells the evaluator not to raise an agent's tier for one demanding case.
+
 ### Fixed
 
-- The documentation caught up with v0.8.0. The vault now defaults to `~/.skillvolution/skills.db` and `config.toml`'s `vault` (the guide, integrations and cli docs still gave the old platform paths, and so did the `--db` help). Shell edits count as work, so the documented `tool-use` matchers now include the shell tool. Also fixed: the schema is v11 and `evolution` v21, the `compared_with` publish check, the `update` backup, the Claude Code Stop hook's `--project`, `hook session-start --subagent`, System 1's `score`/`engine` in the search tools, the removed built-in agents and `BUILTIN_VERSION` rule, and CONTRIBUTING's CI commands, release steps and test table.
+- The documentation caught up with v0.8.0. The vault now defaults to `~/.skillvolution/skills.db` and `config.toml`'s `vault` (the guide, integrations and cli docs still gave the old platform paths, and so did the `--db` help). Shell edits count as work, so the documented `tool-use` matchers now include the shell tool. Also fixed: the schema and `evolution` versions, the `compared_with` publish check, the `update` backup, the Claude Code Stop hook's `--project`, `hook session-start --subagent`, System 1's `score`/`engine` in the search tools, the removed built-in agents and `BUILTIN_VERSION` rule, and CONTRIBUTING's CI commands, release steps and test table.
 
 ## [v0.8.0]
 

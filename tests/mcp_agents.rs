@@ -444,23 +444,23 @@ fn without_a_stored_version_install_agent_and_list_models_cover_both_opencode_ge
 }
 
 #[test]
-fn install_agent_accepts_only_models_of_the_agent_tier() {
+fn install_agent_accepts_only_models_of_the_agent_tier_or_a_higher_one() {
     let sandbox = Sandbox::new("claude-code");
-    // mid's only model is the compiled default, sonnet.
+    // mid's own model is the compiled default sonnet; haiku belongs to the lower tier.
     let refused = sandbox
         .one(
             Some("claude-code"),
             "install_agent",
-            json!({"id": "reviewer", "model": "opus"}),
+            json!({"id": "reviewer", "model": "haiku"}),
         )
         .unwrap_err();
     assert!(
-        refused.contains("`opus`") && refused.contains("sonnet"),
+        refused.contains("`haiku`") && refused.contains("sonnet") && refused.contains("opus"),
         "{refused}"
     );
     assert!(!sandbox.claude("reviewer").exists());
 
-    sandbox.ok(&["agents", "models", "add", "claude-code", "mid", "opus"]);
+    // opus is high's model: a higher tier, so allowed, pinned, and not stale for sync.
     sandbox
         .one(
             Some("claude-code"),
@@ -469,7 +469,20 @@ fn install_agent_accepts_only_models_of_the_agent_tier() {
         )
         .unwrap();
     let text = fs::read_to_string(sandbox.claude("reviewer")).unwrap();
-    assert!(text.contains("model: opus\n"), "{text}");
+    assert!(
+        text.contains("model: opus\n") && text.contains(":model=opus -->"),
+        "{text}"
+    );
+    let synced = sandbox.ok(&["agents", "sync", "--apply"]);
+    assert!(!synced.contains("warning"), "{synced}");
+    assert_eq!(
+        fs::read_to_string(sandbox.claude("reviewer")).unwrap(),
+        text
+    );
+    let found = sandbox
+        .one(Some("claude-code"), "search_agents", json!({}))
+        .unwrap();
+    assert_eq!(agent(&found, "reviewer")["outdated"], false, "{found}");
 }
 
 #[test]

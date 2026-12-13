@@ -65,6 +65,25 @@ pub fn tier_models(stored: &[ClientModel], target: Target, tier: &str) -> Vec<Ti
         .collect()
 }
 
+/// The models a delegation of an agent of `tier` may use on `target`: the tier's own, then
+/// those of each higher tier, nearest first (a tier is the agent's minimum, not a fixed
+/// model). An explicit model (`install_agent`) and a model pinned in a file must be one of
+/// them; each keeps the effort of its own tier's entry.
+pub fn allowed_models(stored: &[ClientModel], target: Target, tier: &str) -> Vec<TierModel> {
+    let Some(at) = TIERS.iter().position(|t| *t == tier) else {
+        return tier_models(stored, target, tier);
+    };
+    let mut all: Vec<TierModel> = Vec::new();
+    for t in std::iter::once(&TIERS[at]).chain(TIERS[..at].iter().rev()) {
+        for m in tier_models(stored, target, t) {
+            if !all.iter().any(|a| a.model == m.model) {
+                all.push(m);
+            }
+        }
+    }
+    all
+}
+
 /// The effort `models set` keeps when `--effort` is not given: the stored row's, else the
 /// compiled tier default.
 pub fn current_effort(stored: &[ClientModel], client: &str, tier: &str) -> Option<String> {

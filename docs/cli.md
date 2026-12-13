@@ -964,7 +964,7 @@ and `list_models` returns no models. No `mcp_error` is recorded.
 | Param | Type | Constraint |
 |---|---|---|
 | `id` | string | required; id format above |
-| `model` | string | ≤ 128 bytes; one of `list_models`' models for the agent's tier on each client written |
+| `model` | string | ≤ 128 bytes; one of `list_models`' models for the agent's tier or a higher one on each client written |
 
 Writes the agent's file in the project, for the server's `--client` (for every
 configured client with agents without it), with the same code as `agents add`
@@ -974,11 +974,12 @@ anchored line in `.git/info/exclude`. Returns `result` (one line per client: pat
 how to delegate to it, and whether the client needs a restart because it has no hot
 reload), `restart_needed`, and `notes` (the install's warnings and notes: rendering
 limits, unavailable skills, a copy at the other level, the shell/edit and Cursor notes, an
-exclude that could not be written). A model that is not an enabled model of the tier is
-refused with the valid ones. A model given here is pinned in the file's marker
-(`:model=<model>`): `agents sync` keeps it while the tier still has it enabled, and falls
-back to the tier's preferred model with `warning: pinned model X is no longer enabled for
-<client> <tier>` once it is not. Installing without `model` clears the pin. Files are
+exclude that could not be written). A model that is not an enabled model of the agent's
+tier or a higher one is refused with the valid ones. A model given here is pinned in the
+file's marker (`:model=<model>`): `agents sync` keeps it while it is still an enabled model
+of the tier or a higher one, and falls back to the tier's preferred model with
+`warning: pinned model X is no longer enabled for <client> <tier> or higher` once it is
+not. Installing without `model` clears the pin. Files are
 recorded with scope `global` (and no project) when they land in a per-user directory,
 e.g. for a server started in `$HOME`.
 

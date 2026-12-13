@@ -1,6 +1,6 @@
 use super::{
     Agent, FileState, Marker, Target, file_state,
-    models::{model_for, tier_models},
+    models::{allowed_models, model_for},
     render::{hash8, render_pinned},
     resolve::same_dir,
 };
@@ -47,7 +47,7 @@ pub(super) fn plan(
 }
 
 /// The file `agent` should have for `target` given the installed file's `marker`: the
-/// model pinned there while it is still one of the tier's models, else the tier's best
+/// model pinned there while it is still an enabled model of the tier or a higher one, else the tier's best
 /// (with a warning when a pin is dropped). What `sync` writes and `search_agents` compares
 /// against; the one place that decides what an installed file is expected to be.
 pub(super) fn expected_plan(
@@ -67,7 +67,7 @@ pub(super) fn expected_plan(
             None,
         );
     };
-    if let Some(found) = tier_models(models, target, tier)
+    if let Some(found) = allowed_models(models, target, tier)
         .into_iter()
         .find(|m| m.model == pin)
     {
@@ -84,7 +84,7 @@ pub(super) fn expected_plan(
     fallback.warnings.insert(
         0,
         format!(
-            "pinned model {pin} is no longer enabled for {} {tier}; using the tier's preferred model",
+            "pinned model {pin} is no longer enabled for {} {tier} or higher; using the tier's preferred model",
             target.display_name()
         ),
     );

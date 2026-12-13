@@ -2,7 +2,7 @@
 name: agent-evaluation
 description: Use when judging whether a candidate subagent deserves to become a shared Skillvolution vault agent (keep global, keep project, or discard), when reviewing or rewriting an existing vault agent, or when a vault agent keeps collecting failed reports. Gives the agent rubric, the hard gates, and the exact verdict format publish_agent expects.
 ---
-<!-- skillvolution-managed:agent-evaluation:v3 -->
+<!-- skillvolution-managed:agent-evaluation:v4 -->
 # Agent evaluation
 
 A vault agent is a subagent another orchestrator will delegate to without knowing you: it gets a task, runs its own prompt, and hands back what its output contract promises. It earns its place only if delegating to it is cheaper and more reliable than writing a task prompt for a generic worker. Your job is to keep the vault small and sharp: most candidates should be discarded, and the ones you keep should leave your hands better written than they arrived.
@@ -96,7 +96,7 @@ When an agent collects failed reports, read the failure notes and the current pr
 - Treating a resemblance as a duplicate, or a real improvement as one. Ask the deciding question.
 - Being generous. A vault full of overlapping agents makes the orchestrator's choice worse, not better; a good task prompt to a generic agent beats a weak specialist.
 - Granting tools "just in case". Every extra tool widens what a delegated agent can break, and an omitted `tools` list also lets it delegate in turn.
-- A high tier by default. It costs more on every delegation; pick the lowest tier that the evidenced work needed.
+- A high tier by default. It costs more on every delegation; pick the lowest tier that the evidenced work needed. A delegation can still run one harder task on a higher tier's model, so never raise the tier for a single demanding case.
 - Discarding a sound agent for bad wording — rewrite it instead (step 4); inventing steps or capabilities to make a thin candidate look complete.
 - An output contract the orchestrator cannot check ("report back", "explain your changes"): it forces the orchestrator to redo the work to trust it.
 

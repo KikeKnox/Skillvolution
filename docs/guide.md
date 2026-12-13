@@ -145,9 +145,14 @@ The vault can also hold subagent definitions (`AGENT.md`, tiered `high|mid|low`)
 turns them into subagent files for Claude Code and OpenCode, either from the CLI
 (`skillvolution agents add`) or from a session through the MCP tools.
 
-- **Tiers and models.** Every vault agent has a tier (`high`, `mid` or `low`); it is only
-  the field that tells Skillvolution which model to use for it. Each client and tier has a
-  ranked list of models (`agents models add|remove|enable|disable`, or `set`/`unset` for a single one); the best enabled one goes in the file.
+- **Tiers and models.** Every vault agent has a tier (`high`, `mid` or `low`), and the tier is
+  its minimum model level: the file gets the tier's best enabled model, and a single
+  delegation can pass a higher tier's model when the task justifies the cost. The tier records
+  the cheapest level that does the job well, so one hard task does not raise it. Claude Code
+  takes a model per call; on a client that can't, reinstall the agent with a pinned model
+  (`install_agent`'s `model`) instead. Each client and tier has a ranked list of models
+  (`agents models add|remove|enable|disable`, or `set`/`unset` for a single one); the best
+  enabled one goes in the file.
 - **From the agent, too.** `search_agents`, `install_agent`, `list_models`, and
   `publish_agent` let a session find, install, and publish agents itself (see [MCP tools](cli.md#mcp-tools)). `install_agent` can pin a model, and `agents sync` keeps that pin.
 - **Out of git.** Files written inside a project get an anchored line in

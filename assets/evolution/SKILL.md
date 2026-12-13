@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v21 -->
+<!-- skillvolution-managed:evolution:v22 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -139,7 +139,7 @@ Vault agents are subagents with a bounded role, a tier (`high`, `mid`, `low`) an
 
 1. Before delegating non-trivial work, call `search_agents`, writing `query` the way the tool's description asks (with System 1, what you are about to delegate, with which technologies and tools; when it asks for keywords, 2-5 of them, e.g. `review diff`), always in English even if the user writes another language. It lists the vault agents, with `installed` and `outdated`. Prefer a vault agent whose description fits; if none does, delegate to your client's own generic agents.
 2. If the match is `installed: no` or `outdated: true`, call `install_agent` with its id. It returns how to delegate to it (tool and name) and whether the client must restart to see it; if it must, tell the user and delegate to an installed agent meanwhile.
-3. Call `list_models` for the agent's tier. Where `per_call` says how to pass a model, pass the first one (or a better fit) when delegating; where it says the client cannot take one, the model is fixed in the file — to change it, `install_agent` again with `model`.
+3. Call `list_models` for the agent's tier. The tier is the agent's minimum, not a fixed model: pass the tier's first model by default, or one from a higher tier (call `list_models` with that tier) when this task justifies the cost, and say why in one line. Where `per_call` says how to pass a model, pass it when delegating; where it says the client cannot take one, the model is fixed in the file — to change it, `install_agent` again with `model`.
 4. Delegate by the returned name with a self-contained task; the agent already has its procedure and output contract.
 5. Then call `report_skill_outcome` with the agent's id and version (from `install_agent`, `search_agents`, or the `<!-- skillvolution-managed:agent:<id>:v<N>:... -->` marker of its file), with the same three results as for skills.
 

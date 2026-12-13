@@ -7,20 +7,33 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 
-Skillvolution is a single Rust binary — CLI, hook runner, and local MCP server (stdio) —
-over one SQLite vault shared by Claude Code, OpenCode, Devin CLI, Codex CLI, Gemini CLI,
-and Cursor.
+Skillvolution ships two binaries: `skillvolution`, the CLI, hook runner, and local MCP
+server (stdio), and the optional `skillvolution-system1`, a local semantic ranker that
+`setup` offers to install. The vault is one SQLite file shared by Claude Code, OpenCode,
+Devin CLI, Codex CLI, Gemini CLI, and Cursor.
 
 - **Agents reuse what worked.** Skills reach the agent two ways: a short note at session
   start (a full catalog for Cursor), and its own `search_skills` calls, which a fixed
   reminder printed with each prompt asks for (it never reads the prompt; Cursor has none).
+- **Search by meaning, when System 1 is installed.** The agent describes the work it is
+  about to do, a local embedding model ranks the vault by meaning, and only items above a
+  calibrated score come back. Without System 1, or when it can't answer, a keyword ranking
+  takes over.
 - **Every applied skill gets a verdict.** Agents report `helped`, `failed`, or
-  `not_applicable`, and ranking follows that track record.
-- **New lessons are reviewed before they go in.** A fresh-context subagent judges each
-  candidate (keep global, keep project, or discard), and `publish_skill` requires its
-  keep verdict.
-- **Local, one file, nothing to run.** No server to host and no account. The database is
-  created on first use, and you curate it afterwards from the CLI.
+  `not_applicable` for each skill they apply and each agent they delegate to, and ranking
+  follows that record.
+- **New lessons are compared, then reviewed.** `compare_candidate` runs first: a duplicate
+  is discarded, an improvement becomes a merged new version of the skill it improves, and
+  anything new is judged on its own by a fresh-context subagent (keep global, keep project,
+  or discard). `publish_skill` requires its keep verdict.
+- **Vault agents for bounded delegation.** An agent has one bounded role, an output
+  contract, and a tier (`high`, `mid`, or `low`). `install_agent` writes it as a Claude
+  Code or OpenCode subagent on the model ranked for its tier, each delegation gets a
+  verdict, and an agent used in most of your projects is promoted to a per-user install.
+- **Local, one file, nothing to host.** No server to host and no account; the vault is one
+  file, created on first use and curated from the CLI. System 1 adds a model under
+  `~/.skillvolution/system1/`, and its daemon starts on demand, serves every session of
+  your user, and exits 60 seconds after the last one closes.
 - **One vault for all your machines.** `skillvolution export` writes the whole vault as
   JSON. Keep that file in a git repository or a synced folder, and `skillvolution import`
   on each machine merges in what the others learned. The live database stays on each
@@ -36,15 +49,16 @@ flowchart TD
         direction LR
         catalog["Session start<br/>use-the-vault note<br/>(full catalog: Cursor)"]
         suggest["Per-prompt reminder<br/>hook prompt (fixed text)"]
-        search["search_skills<br/>+ get_skill"]
+        search["search_skills + get_skill<br/>(System 1 or keyword ranking)"]
+        agents["search_agents + install_agent<br/>delegate to a vault agent"]
     end
     retrieve --> apply["2. Apply the procedure<br/>check it with its Verification section"]
     apply --> report["3. report_skill_outcome<br/>helped / failed / not_applicable"]
     report --> reflect{"4. Reflect: verified, non-obvious,<br/>reusable, costly to miss?"}
     reflect -- no --> done(["Done"])
-    reflect -- yes --> evaluate{"5. Fresh evaluator subagent<br/>skill-evaluation rubric"}
-    evaluate -- discard --> done
-    evaluate -- "keep global / keep project" --> publish["6. publish_skill<br/>live immediately"]
+    reflect -- yes --> evaluate{"5. Fresh evaluator subagent<br/>compare_candidate, then the rubric"}
+    evaluate -- "duplicate / discard" --> done
+    evaluate -- "new or improves: keep global / keep project" --> publish["6. publish_skill<br/>live immediately"]
     publish --> vault[("SQLite vault")]
     report --> vault
     vault -- "ranking: relevance x track record" --> retrieve
@@ -80,6 +94,8 @@ flowchart LR
     hooks --> db[("skills.db<br/>SQLite, WAL, FTS5")]
     mcp --> db
     cli --> db
+    mcp -- "search, compare" --> s1["skillvolution-system1<br/>optional daemon, local<br/>embedding model"]
+    s1 -- "item vectors" --> db
 ```
 
 Its ten MCP tools (`search_skills`, `get_skill`, `report_skill_outcome`, `publish_skill`,
@@ -109,6 +125,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Kik
 ```bash
 skillvolution doctor          # exit 0 = healthy; otherwise it says what to fix
 skillvolution doctor --fix    # repair what it safely can, then report again
+skillvolution system1 status  # installed / enabled / daemon running
 ```
 
 **3. Work as usual, then look at what the vault learned.**
@@ -128,7 +145,7 @@ source, and the supported platforms: [docs/guide.md#install](docs/guide.md#insta
 
 | Client | `--client` | Session start | Per-prompt reminder | Review reminder | Verified live |
 |---|---|---|---|---|---|
-| Claude Code | `claude-code` | `SessionStart` hook, lean | `UserPromptSubmit` | Stop hook continues the turn | session start and reminder |
+| Claude Code | `claude-code` | `SessionStart` hook, lean | `UserPromptSubmit` | Stop hook continues the turn | full loop end to end (2.1.346) |
 | OpenCode | `opencode` | plugin, lean | plugin (`chat.message` on 1.x, `session.hook("prompt")` on 2.x) | added to later turns' system prompt; never blocks | — |
 | Devin CLI | `devin` | `SessionStart` hook, lean | `UserPromptSubmit` | `{"decision":"block"}` | — |
 | Codex CLI | `codex` | `SessionStart` hook, lean | `UserPromptSubmit` | `{"decision":"block"}` | — |
@@ -173,7 +190,7 @@ Every command accepts `--db PATH`. `-h` prints the full flags for any command, a
   and the evaluator judges them from the text alone. Deprecate a skill whose evidence
   looks invented.
 - **Publishing without a prompt.** In Devin CLI and Codex CLI, publishing can happen
-  without a human prompt (see below).
+  without a human prompt.
 - **No authentication.** The local stdio server trusts its caller.
 
 Details, Devin's auto-approval, and known limitations:
@@ -184,7 +201,7 @@ Details, Devin's auto-approval, and known limitations:
 ```bash
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+cargo test --locked --workspace
 cargo test --locked --test retrieval_eval -- --nocapture   # retrieval benchmark report
 ```
 
@@ -202,7 +219,7 @@ releasing.
 
 | Doc | Contents |
 |---|---|
-| [docs/guide.md](docs/guide.md) | Install options, setup, subagents, manual publishing, curation, doctor, upgrading, uninstall, safety, FAQ |
+| [docs/guide.md](docs/guide.md) | Install options, setup, System 1, subagents, manual publishing, curation, doctor, upgrading, uninstall, safety, FAQ |
 | [docs/cli.md](docs/cli.md) | Every command, flag, exit code, and the MCP tools |
 | [docs/configuration.md](docs/configuration.md) | Environment variables and file locations |
 | [docs/integrations.md](docs/integrations.md) | Exactly what `setup` writes per client |
