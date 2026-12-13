@@ -393,23 +393,27 @@ pub fn shutdown_daemon(timeout: Duration) -> Result<bool> {
     Ok(true)
 }
 
-/// Which daemon serves the socket now, if any, as the inode of its socket file (a daemon
-/// removes the file before it exits).
-#[cfg(unix)]
-fn serving_daemon(_deadline: Instant) -> Result<Option<u64>> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::metadata(socket_name()?)
-        .ok()
-        .map(|file| file.ino()))
-}
-
-/// Which daemon serves the pipe now, if any, as its process id.
-#[cfg(windows)]
+/// Which daemon serves the socket now, if any, as its process id. The inode of the socket
+/// file would not do alone: ext4 gives a socket recreated in the same directory the inode the
+/// old one freed, so a daemon a search starts as soon as the old one exits would pass for it.
+/// Only where the system does not tell a peer's process id (macOS) is the inode the identity:
+/// APFS does not hand a freed inode number out again.
 fn serving_daemon(deadline: Instant) -> Result<Option<u64>> {
     let Ok(stream) = bounded(deadline, connect_socket)? else {
         return Ok(None);
     };
-    Ok(stream.peer_creds()?.pid().map(u64::from))
+    if let Some(pid) = stream.peer_creds()?.pid() {
+        return Ok(u64::try_from(pid).ok());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(std::fs::metadata(socket_name()?)
+            .ok()
+            .map(|file| file.ino()))
+    }
+    #[cfg(windows)]
+    Ok(None)
 }
 
 /// Connects to the daemon's socket, waiting at most until `deadline`.
