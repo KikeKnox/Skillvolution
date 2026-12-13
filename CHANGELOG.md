@@ -7,6 +7,10 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+## [v0.8.0]
+
+_2026-12-13_
+
 ### Added
 
 - System 1, an optional local semantic ranking for `search_skills` and `search_agents`: `skillvolution system1 install | remove | enable | disable | status`. Searches take a work description of up to 2,000 characters and return items with a calibrated `score` and `engine` (`system1` or `lexical`). It needs the new `skillvolution-system1` release artifact and a model download of a few hundred MB, and uses about 0.5 GB of RAM while the daemon runs. Documented in the guide.
