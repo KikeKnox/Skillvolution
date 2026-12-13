@@ -36,6 +36,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
         // Built-in tool ids that edit files: 1.x has edit, write, multiedit, patch and
         // apply_patch; 2.x has edit, write and patch.
         work_tools: &["edit", "write", "multiedit", "patch", "apply_patch"],
+        shell_tools: &["bash"],
         // Both versions' tools: the plugin tells them apart by name.
         delegation_tools: &[TASK, SUBAGENT],
         commands: None,

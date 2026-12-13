@@ -19,6 +19,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
     hooks: HookSpec {
         // As AfterTool payloads report it in `tool_name`.
         work_tools: &["write_file", "replace"],
+        shell_tools: &["run_shell_command"],
         delegation_tools: &[],
         commands: Some(HookCommands {
             events: &[

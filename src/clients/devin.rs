@@ -19,6 +19,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
     hooks: HookSpec {
         // Devin tool names are lowercase.
         work_tools: &["write", "edit", "apply_patch", "notebook_edit"],
+        shell_tools: &["exec"],
         delegation_tools: &[],
         commands: Some(HookCommands {
             events: &[

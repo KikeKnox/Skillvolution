@@ -14,6 +14,7 @@ mod cursor;
 mod devin;
 mod gemini;
 mod opencode;
+pub(crate) mod shell;
 mod version;
 
 pub use version::{ANY, Caps, PluginFormat, Version, VersionRange, VersionSpec};
@@ -139,6 +140,9 @@ pub struct HookSpec {
     /// The client's built-in tools that edit files: calling one is work a review must
     /// cover.
     pub work_tools: &'static [&'static str],
+    /// The client's shell tools, whose `command` input is a command line: one that
+    /// writes files (`shell::writes_files`) is work too.
+    pub shell_tools: &'static [&'static str],
     /// The tools that delegate to a subagent, with the input field naming the agent: a
     /// delegation to a vault agent is work too, attributed to that agent. Empty when the
     /// client's Stop judgment does not tell delegations apart.
@@ -148,6 +152,39 @@ pub struct HookSpec {
     /// `assets/opencode/skillvolution.js`, which keeps its own copy of the tool names
     /// above).
     pub commands: Option<HookCommands>,
+}
+
+impl HookSpec {
+    /// The tools a tool-use hook must see (edit tools, then shell tools) as a regex
+    /// alternation, for the matcher setup writes.
+    pub fn tracked_tools(&self) -> String {
+        let tools: Vec<&str> = self
+            .work_tools
+            .iter()
+            .chain(self.shell_tools)
+            .copied()
+            .collect();
+        tools.join("|")
+    }
+
+    /// Whether calling `tool` with `input` is work: one of the edit tools, or a shell
+    /// tool whose `command` (a string, or an argv array) writes files.
+    pub fn is_work(&self, tool: &str, input: &serde_json::Value) -> bool {
+        if self.work_tools.contains(&tool) {
+            return true;
+        }
+        if !self.shell_tools.contains(&tool) {
+            return false;
+        }
+        match &input["command"] {
+            serde_json::Value::String(command) => shell::writes_files(command),
+            serde_json::Value::Array(argv) => {
+                let words: Vec<&str> = argv.iter().filter_map(serde_json::Value::as_str).collect();
+                shell::writes_files(&words.join(" "))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A tool that delegates to a subagent.
@@ -292,6 +329,13 @@ mod tests {
             let hooks = &spec.hooks;
             assert!(!hooks.work_tools.is_empty(), "{token}: no work tools");
             assert_unique("work tool", hooks.work_tools.iter().copied());
+            assert_unique("shell tool", hooks.shell_tools.iter().copied());
+            for shell in hooks.shell_tools {
+                assert!(
+                    !hooks.work_tools.contains(shell),
+                    "{token}: {shell} is both a work and a shell tool"
+                );
+            }
             assert_unique(
                 "delegation tool",
                 hooks.delegation_tools.iter().map(|d| d.tool),
@@ -435,6 +479,52 @@ mod tests {
                 .map(|(event, command)| ((*event).to_owned(), subcommand(*command).to_owned()))
                 .collect();
             assert_eq!(hooked_events(&changes), expected, "{}", spec.token);
+        }
+    }
+
+    /// The plugin's copy of `hook::shell`: the same lists, and (when `node` is on PATH)
+    /// the same answers on the Rust tests' commands.
+    #[test]
+    fn the_opencode_plugin_judges_shell_commands_like_the_binary() {
+        use super::shell;
+        let plugin = include_str!("../../assets/opencode/skillvolution.js");
+        let set = |name: &str, items: &[&str]| {
+            let items: Vec<String> = items.iter().map(|item| format!("{item:?}")).collect();
+            format!("const {name} = new Set([{}]);", items.join(", "))
+        };
+        for line in [
+            set("SHELL_TOOLS", ClientKind::OpenCode.spec().hooks.shell_tools),
+            set("WRITING_COMMANDS", shell::WRITING_COMMANDS),
+            set("WRITING_GIT", shell::WRITING_GIT),
+            set("WRITING_CMDLETS", shell::WRITING_CMDLETS),
+        ] {
+            assert!(plugin.contains(&line), "plugin lacks {line}");
+        }
+        let start = plugin
+            .find("// shell-heuristic:start")
+            .expect("start marker");
+        let end = plugin.find("// shell-heuristic:end").expect("end marker");
+        let script = format!(
+            "{}\nconst w = {}; const r = {};\nconst bad = [...w.filter((c) => !writesFiles(c)), ...r.filter((c) => writesFiles(c))];\nif (bad.length) {{ console.log(JSON.stringify(bad)); process.exit(1); }}\n",
+            &plugin[start..end],
+            serde_json::to_string(shell::WRITING_EXAMPLES).unwrap(),
+            serde_json::to_string(shell::READING_EXAMPLES).unwrap(),
+        );
+        match std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+        {
+            Ok(output) => assert!(
+                output.status.success(),
+                "the plugin disagrees on: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping the plugin's shell heuristic: node not found on PATH");
+            }
+            Err(error) => panic!("run node: {error}"),
         }
     }
 

@@ -1750,3 +1750,83 @@ fn the_reason_names_each_delegated_vault_agent_once_with_its_installed_version()
     .unwrap();
     assert_eq!(reason, with_delegated("counter-agent v2, reviewer v1"));
 }
+
+// --- edits made through a shell tool ----------------------------------------
+
+fn assistant_shell(name: &str, command: &str) -> String {
+    json!({"type":"assistant","message":{"role":"assistant","content":[
+        {"type":"tool_use","id":format!("{name}-{command}"),"name":name,"input":{"command":command}}
+    ]}})
+    .to_string()
+}
+
+#[test]
+fn a_shell_command_that_writes_files_blocks_like_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(&dir.path().join("skills.db")).unwrap();
+    let transcript = dir.path().join("transcript.jsonl");
+    write_transcript(
+        &transcript,
+        &[
+            user_text("fix the test"),
+            assistant_shell("Bash", "python3 -m unittest -v 2>&1 | tail -40"),
+            assistant_shell("Bash", "sed -i 's/a/b/' listing.py && python3 -m unittest"),
+        ],
+    );
+    let input = stop_input("s1", &transcript, false);
+    assert!(hook::stop(&vault, &input, None, &[]).unwrap().is_some());
+}
+
+#[test]
+fn shell_commands_that_only_read_do_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(&dir.path().join("skills.db")).unwrap();
+    let transcript = dir.path().join("transcript.jsonl");
+    write_transcript(
+        &transcript,
+        &[
+            user_text("why does the test fail?"),
+            assistant_shell("Bash", "git status --short && git diff"),
+            assistant_shell("Bash", "python3 -m unittest -v 2>&1 >/dev/null"),
+            // Another client's shell tool name is not Claude Code's.
+            assistant_shell("run_shell_command", "rm -rf build"),
+        ],
+    );
+    let input = stop_input("s1", &transcript, false);
+    assert!(hook::stop(&vault, &input, None, &[]).unwrap().is_none());
+}
+
+#[test]
+fn each_flag_tracked_client_counts_its_shell_tool_when_it_writes_files() {
+    use skillvolution::clients::ClientKind;
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(&dir.path().join("skills.db")).unwrap();
+    for (kind, tool) in [
+        (ClientKind::Devin, "exec"),
+        (ClientKind::Codex, "Bash"),
+        (ClientKind::Gemini, "run_shell_command"),
+        (ClientKind::Cursor, "Shell"),
+    ] {
+        let hooks = &kind.spec().hooks;
+        let call = |session: &str, command: &str| {
+            json!({"session_id": session, "tool_name": tool, "tool_input": {"command": command}})
+                .to_string()
+        };
+        let reading = format!("{tool}-read");
+        hook::client_tool_use(&vault, &call(&reading, "cat notes.txt"), hooks).unwrap();
+        assert!(
+            hook::devin_stop(&vault, &devin_stop_input(&reading, false))
+                .unwrap()
+                .is_none(),
+            "{tool}: a reading command counted as work"
+        );
+        let writing = format!("{tool}-write");
+        hook::client_tool_use(&vault, &call(&writing, "echo x > notes.txt"), hooks).unwrap();
+        assert!(
+            hook::devin_stop(&vault, &devin_stop_input(&writing, false))
+                .unwrap()
+                .is_some(),
+            "{tool}: a writing command was not work"
+        );
+    }
+}

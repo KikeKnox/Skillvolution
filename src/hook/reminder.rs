@@ -30,7 +30,7 @@ Follow the Report and Reflect steps of the evolution skill now: first call repor
 (helped, failed with the wrong step, or not_applicable); then, for any candidate lesson that meets every lesson criterion, \
 dispatch a fresh subagent that follows the skill-evaluation skill now (agent-evaluation for an agent) \
 — do not ask the user first — to judge it (global scope, project scope, or discard), then call publish_skill (publish_agent for an agent) with the verdict and its reason. \
-If there is nothing to report or evaluate, say so in a single short line with no elaboration and no heading.";
+If there is nothing to report or evaluate, your reply must be empty: output no text at all, not even a confirmation, because your previous message already answered the user and anything you write now replaces it.";
 
 pub fn stop(
     vault: &Vault,
@@ -315,7 +315,7 @@ fn has_unreviewed_work(
                 position += 1;
                 let name = object["name"].as_str().unwrap_or_default();
                 let id = object["id"].as_str().unwrap_or_default();
-                if hooks.work_tools.contains(&name) {
+                if hooks.is_work(name, &object["input"]) {
                     last_edit = Some(position);
                 } else if is_load_tool(name) {
                     loads.push((position, id.to_owned()));

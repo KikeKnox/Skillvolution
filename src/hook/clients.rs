@@ -1,8 +1,11 @@
 use super::{
-    reminder::{DEVIN_WORK_TOOLS, STOP_REASON, is_load_tool, is_review_tool, log_reminder},
+    reminder::{STOP_REASON, is_load_tool, is_review_tool, log_reminder},
     session::session_start,
 };
-use crate::{clients::ClientKind, vault::Vault};
+use crate::{
+    clients::{ClientKind, HookSpec},
+    vault::Vault,
+};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -26,9 +29,18 @@ pub(super) fn session_of(input: &Value) -> Option<&str> {
         .or_else(|| input["conversation_id"].as_str())
 }
 
-/// Devin PostToolUse: `tool_use` with Devin's file-editing tools.
+/// Devin PostToolUse: `client_tool_use` with Devin's tools.
 pub fn devin_tool_use(vault: &Vault, input: &str) -> Result<()> {
-    tool_use(vault, input, DEVIN_WORK_TOOLS)
+    client_tool_use(vault, input, &ClientKind::Devin.spec().hooks)
+}
+
+/// PostToolUse for a flag-tracked client: `tool_use` with its edit tools, where a call
+/// to one of its shell tools whose command writes files (`HookSpec::is_work`) is work
+/// too.
+pub fn client_tool_use(vault: &Vault, input: &str, hooks: &HookSpec) -> Result<()> {
+    track_tool(vault, input, |tool, tool_input| {
+        hooks.is_work(tool, tool_input)
+    })
 }
 
 /// PostToolUse for the flag-tracked clients (every client but Claude Code, whose
@@ -37,13 +49,19 @@ pub fn devin_tool_use(vault: &Vault, input: &str) -> Result<()> {
 /// vault's `get_skill`, or as having reviewed it after a review tool. Any other tool
 /// leaves the flags alone. The flags live in `devin_hook_state`, whatever the client.
 pub fn tool_use(vault: &Vault, input: &str, work_tools: &[&str]) -> Result<()> {
+    track_tool(vault, input, |tool, _| work_tools.contains(&tool))
+}
+
+/// The flag update for one finished tool call, with `is_work` judging the tool and its
+/// `tool_input`.
+fn track_tool(vault: &Vault, input: &str, is_work: impl Fn(&str, &Value) -> bool) -> Result<()> {
     let input: Value = serde_json::from_str(input)?;
     let (Some(session), Some(tool)) = (session_of(&input), input["tool_name"].as_str()) else {
         return Ok(());
     };
     if is_review_tool(tool) {
         vault.mark_devin_review(session)
-    } else if work_tools.contains(&tool) || is_load_tool(tool) {
+    } else if is_work(tool, &input["tool_input"]) || is_load_tool(tool) {
         vault.mark_devin_work(session)
     } else {
         Ok(())

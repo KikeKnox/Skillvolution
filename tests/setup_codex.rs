@@ -160,7 +160,7 @@ fn project_install_writes_expected_config_toml_and_hooks_json() {
     let matcher = hooks["hooks"]["PostToolUse"][0]["matcher"]
         .as_str()
         .unwrap();
-    assert_eq!(matcher, "^(apply_patch|mcp__skillvolution__.*)$");
+    assert_eq!(matcher, "^(apply_patch|Bash|mcp__skillvolution__.*)$");
     let approve_matcher = hooks["hooks"]["PermissionRequest"][0]["matcher"]
         .as_str()
         .unwrap();

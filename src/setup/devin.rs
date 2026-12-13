@@ -115,8 +115,7 @@ fn merge_hooks(config: &mut Value, bin: &Path, db: &Path, key: Option<&str>) -> 
         crate::clients::ClientKind::Devin
             .spec()
             .hooks
-            .work_tools
-            .join("|")
+            .tracked_tools()
     );
     let entries = [
         (

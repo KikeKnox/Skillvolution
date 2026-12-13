@@ -18,6 +18,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
     hooks: HookSpec {
         // As PostToolUse payloads report it in `tool_name`.
         work_tools: &["apply_patch"],
+        shell_tools: &["Bash"],
         delegation_tools: &[],
         commands: Some(HookCommands {
             events: &[

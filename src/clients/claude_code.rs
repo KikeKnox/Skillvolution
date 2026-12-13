@@ -33,6 +33,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
     },
     hooks: HookSpec {
         work_tools: &["Edit", "Write", "MultiEdit", "NotebookEdit"],
+        shell_tools: &["Bash", "PowerShell"],
         delegation_tools: DELEGATION,
         commands: Some(HookCommands {
             events: &[
@@ -57,7 +58,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
                 hot_reload: true,
             },
         }],
-        last_tested: Some(Version(2, 1, 332)),
+        last_tested: Some(Version(2, 1, 346)),
     },
     agents: Some(AgentSpec {
         dirs,

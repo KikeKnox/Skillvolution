@@ -4,8 +4,8 @@ mod session;
 mod suggest;
 
 pub use clients::{
-    devin_approve, devin_session_end, devin_session_start, devin_stop, devin_stop_as,
-    devin_tool_use, tool_use,
+    client_tool_use, devin_approve, devin_session_end, devin_session_start, devin_stop,
+    devin_stop_as, devin_tool_use, tool_use,
 };
 pub use reminder::{
     CODEX_WORK_TOOLS, CURSOR_WORK_TOOLS, DEVIN_WORK_TOOLS, GEMINI_WORK_TOOLS, STOP_REASON,

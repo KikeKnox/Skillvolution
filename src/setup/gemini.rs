@@ -125,8 +125,7 @@ fn merge_hooks(settings: &mut Value, bin: &Path, db: &Path, key: Option<&str>) -
         crate::clients::ClientKind::Gemini
             .spec()
             .hooks
-            .work_tools
-            .join("|")
+            .tracked_tools()
     );
     let entries = [
         (

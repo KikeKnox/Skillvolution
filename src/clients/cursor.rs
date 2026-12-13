@@ -21,6 +21,7 @@ pub(super) const SPEC: ClientSpec = ClientSpec {
         // file edits (not just whole-file writes) go through the same "Write" tool, with no
         // separate "Edit"/"MultiEdit" name. https://cursor.com/docs/hooks
         work_tools: &["Write"],
+        shell_tools: &["Shell"],
         delegation_tools: &[],
         commands: Some(HookCommands {
             events: &[

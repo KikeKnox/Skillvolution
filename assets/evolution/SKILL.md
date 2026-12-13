@@ -2,7 +2,7 @@
 name: evolution
 description: Use at the start of any non-trivial task to find and apply proven procedures from the shared Skillvolution vault, after applying a vault skill to report whether it helped, and after finishing work to turn verified lessons into new skills.
 ---
-<!-- skillvolution-managed:evolution:v20 -->
+<!-- skillvolution-managed:evolution:v21 -->
 # Evolution
 
 The Skillvolution vault is shared procedural memory. Reuse what worked, report what did not, and leave behind only lessons that save the next agent real time.
@@ -38,7 +38,7 @@ Draft a candidate lesson only if ALL of these hold:
    not just "it would apply if someone happened to be doing this."
 4. Costly to miss: another agent would repeat the mistake or waste significant time.
 
-Good triggers: the user corrected you; a failed approach was diagnosed; a workaround emerged after a dead end; an applied skill failed; you closed a gap with the `skill-acquisition` skill. If any criterion fails, say so in one short line with no elaboration and no heading, then continue.
+Good triggers: the user corrected you; a failed approach was diagnosed; a workaround emerged after a dead end; an applied skill failed; you closed a gap with the `skill-acquisition` skill. If any criterion fails, draft nothing and write nothing about it.
 
 ## 4. Write
 

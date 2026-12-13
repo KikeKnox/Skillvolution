@@ -33,11 +33,6 @@ impl HookClient {
             .expect("a HookClient's hooks are hook commands")
     }
 
-    /// The file-editing tool names `tool-use` counts as work for this client.
-    fn work_tools(self) -> &'static [&'static str] {
-        self.0.spec().hooks.work_tools
-    }
-
     /// The SessionStart output that injects `context` into this client's session.
     fn session_context(self, context: String) -> String {
         match self.commands().session_output {
@@ -317,7 +312,7 @@ pub(crate) fn run_hook(event: HookEvent, db: &Option<PathBuf>) -> Result<()> {
             hook::plugin_reminder(&open(db)?, project.as_deref(), &input, client.0)?;
         }
         HookEvent::ToolUse { client } => {
-            hook::tool_use(&open(db)?, &read_stdin()?, client.work_tools())?
+            hook::client_tool_use(&open(db)?, &read_stdin()?, &client.0.spec().hooks)?
         }
         HookEvent::Stop { project, client } => {
             let input = read_stdin()?;

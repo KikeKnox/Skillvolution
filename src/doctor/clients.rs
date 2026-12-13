@@ -115,7 +115,18 @@ fn client_check(kind: ClientKind, bin: &Path, db: &Path) -> Result<(Vec<Check>, 
             Some(ClaudeMcp::Registered { lacks_client: true }) => Some(
                 "registered without `--client claude-code` (from before v0.7.0); `doctor --fix` or setup re-registers it",
             ),
-            _ => None,
+            Some(ClaudeMcp::Registered {
+                lacks_client: false,
+            }) => None,
+            // Setup could not register it either without the CLI (it printed the
+            // command instead), so an unchecked registration must not pass silently.
+            None => {
+                checks.push(Check::warn(
+                    "Claude Code MCP registration",
+                    "not checked: the claude CLI is not on PATH; rerun setup where it is, or register it with `claude mcp add-json --scope user` as setup printed",
+                ));
+                None
+            }
         };
         if let Some(problem) = problem {
             // Re-applying the client already registers it, like setup does.

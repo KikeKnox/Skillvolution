@@ -23,7 +23,7 @@ const PROJECT_KEY = __SKILLVOLUTION_PROJECT_KEY__;
 // Keep in sync with STOP_REASON in src/hook.rs (a test in src/setup/plugin.rs
 // checks that this literal matches it exactly).
 const REVIEW_REMINDER =
-  "Skillvolution review: you edited files, loaded vault skills, or delegated to vault agents since the last review. Follow the Report and Reflect steps of the evolution skill now: first call report_skill_outcome for every skill you loaded with get_skill and every vault agent you delegated to (helped, failed with the wrong step, or not_applicable); then, for any candidate lesson that meets every lesson criterion, dispatch a fresh subagent that follows the skill-evaluation skill now (agent-evaluation for an agent) — do not ask the user first — to judge it (global scope, project scope, or discard), then call publish_skill (publish_agent for an agent) with the verdict and its reason. If there is nothing to report or evaluate, say so in a single short line with no elaboration and no heading.";
+  "Skillvolution review: you edited files, loaded vault skills, or delegated to vault agents since the last review. Follow the Report and Reflect steps of the evolution skill now: first call report_skill_outcome for every skill you loaded with get_skill and every vault agent you delegated to (helped, failed with the wrong step, or not_applicable); then, for any candidate lesson that meets every lesson criterion, dispatch a fresh subagent that follows the skill-evaluation skill now (agent-evaluation for an agent) — do not ask the user first — to judge it (global scope, project scope, or discard), then call publish_skill (publish_agent for an agent) with the verdict and its reason. If there is nothing to report or evaluate, your reply must be empty: output no text at all, not even a confirmation, because your previous message already answered the user and anything you write now replaces it.";
 
 // Keep in sync with PROMPT_REMINDER in src/hook/mod.rs (a test in src/setup/plugin.rs
 // checks that this literal matches it exactly).
@@ -33,6 +33,81 @@ const PROMPT_REMINDER =
 // OpenCode built-in tool ids that edit files: 1.x has edit, write, multiedit, patch
 // and apply_patch; 2.x has edit, write and patch.
 const WORK_TOOLS = new Set(["edit", "write", "multiedit", "patch", "apply_patch"]);
+// The shell tool: a command that writes files (writesFiles) is work too.
+const SHELL_TOOLS = new Set(["bash"]);
+
+// shell-heuristic:start — a copy of src/clients/shell.rs (a test in src/clients/mod.rs
+// runs it with node on the Rust tests' commands and checks these lists).
+const WRITING_COMMANDS = new Set(["rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "patch", "truncate", "ln", "dd", "install", "unzip", "rsync"]);
+const WRITING_GIT = new Set(["apply", "am", "commit", "checkout", "switch", "restore", "reset", "merge", "rebase", "cherry-pick", "revert", "stash", "pull", "rm", "mv"]);
+const WRITING_CMDLETS = new Set(["set-content", "add-content", "out-file", "new-item", "remove-item", "move-item", "copy-item", "rename-item"]);
+const SHELL_PREFIXES = new Set(["sudo", "env", "command", "exec", "time", "nohup", "xargs"]);
+
+function redirectsToFile(command) {
+  const chars = [...command];
+  let single = false;
+  let double = false;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    if (c === "\\" && !single) {
+      i++;
+    } else if (c === "'" && !double) {
+      single = !single;
+    } else if (c === '"' && !single) {
+      double = !double;
+    } else if (c === ">" && !single && !double) {
+      const before = i > 0 ? chars[i - 1] : undefined;
+      let j = i + 1;
+      if (chars[j] === ">") j++;
+      const next = chars[j];
+      const arrow = before === "-" || before === "=" || next === "=";
+      if (!arrow && next !== "&" && next !== "(") {
+        const target = chars.slice(j).join("").trimStart().split(/\s/)[0];
+        if (target && !target.startsWith("/dev/")) return true;
+      }
+      i = j - 1;
+    }
+  }
+  return false;
+}
+
+function segmentWrites(words) {
+  let rest = words;
+  while (rest.length) {
+    const first = rest[0];
+    const assignment = first.includes("=") && !first.startsWith("-");
+    if (assignment || SHELL_PREFIXES.has(first) || (first.startsWith("-") && rest.length < words.length)) {
+      rest = rest.slice(1);
+    } else break;
+  }
+  if (!rest.length) return false;
+  const [first, ...args] = rest;
+  const name = first.split(/[/\\]/).pop();
+  if (WRITING_COMMANDS.has(name) || WRITING_CMDLETS.has(name.toLowerCase())) return true;
+  if (name === "sed" || name === "perl") {
+    return args.some((a) => a === "--in-place" || a.startsWith("--in-place=") || (a.startsWith("-") && !a.startsWith("--") && a.includes("i")));
+  }
+  if (name === "git") {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(a)) k++;
+      else if (!a.startsWith("-")) return WRITING_GIT.has(a);
+    }
+    return false;
+  }
+  if (name === "find") return args.some((a) => a === "-delete" || a === "-exec" || a === "-execdir");
+  return false;
+}
+
+function writesFiles(command) {
+  if (typeof command !== "string") return false;
+  if (redirectsToFile(command)) return true;
+  return command
+    .split(/[\n;&|()`]/)
+    .map((s) => s.split(/\s+/).filter(Boolean))
+    .some((words) => words.length > 0 && segmentWrites(words));
+}
+// shell-heuristic:end
 // The delegation tool and its agent field: `task`/`subagent_type` in 1.x,
 // `subagent`/`agent` in 2.x.
 const DELEGATION_TOOLS = { task: "subagent_type", subagent: "agent" };
@@ -213,7 +288,7 @@ const createTracker = ({ directory, agentRoot, getParent, log }) => {
       if (typeof tool !== "string" || !sessionID) return;
       const owner = await ownerOf(sessionID);
       const s = state(owner);
-      if (WORK_TOOLS.has(tool)) s.worked = true;
+      if (WORK_TOOLS.has(tool) || (SHELL_TOOLS.has(tool) && writesFiles(args?.command))) s.worked = true;
       // A subagent's own loads and reports are about its skills, not the parent's: only
       // its file edits count toward the parent, so its reports never mark the parent
       // reviewed and the delegation itself still gets reported.
