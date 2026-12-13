@@ -105,6 +105,60 @@ fn resolve_db_answer(answer: &str, default: &Path, home: Option<&Path>) -> PathB
     absolutize(&expanded).unwrap_or(expanded)
 }
 
+/// What global setup does about System 1 when it is not installed yet.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum System1Choice {
+    Install,
+    Skip,
+}
+
+const SYSTEM1_QUESTION: &str = "Install System 1, the local semantic search for the vault? It downloads a model of a few hundred MB and uses about 0.5 GB of RAM while it runs. [Y/n] ";
+
+/// The decision for `SKILLVOLUTION_SYSTEM1` (`value`), asking through `answer` when it does not
+/// decide: `0`/`false`/`no` skip, `1`/`true`/`yes` install (any case), unset or empty asks.
+/// The flag says whether `value` was set to something unrecognised, which is treated as unset.
+fn decide_system1(value: Option<&str>, answer: impl FnOnce() -> bool) -> (System1Choice, bool) {
+    let (forced, unknown) = match value.map(|v| v.trim().to_lowercase()) {
+        None => (None, false),
+        Some(v) => match v.as_str() {
+            "" => (None, false),
+            "0" | "false" | "no" => (Some(System1Choice::Skip), false),
+            "1" | "true" | "yes" => (Some(System1Choice::Install), false),
+            _ => (None, true),
+        },
+    };
+    let choice = forced.unwrap_or_else(|| {
+        if answer() {
+            System1Choice::Install
+        } else {
+            System1Choice::Skip
+        }
+    });
+    (choice, unknown)
+}
+
+/// Reads `SKILLVOLUTION_SYSTEM1` and, when it does not decide, asks on the terminal (the client
+/// prompt's rules: no terminal or `SKILLVOLUTION_NO_INPUT` takes the default, to install).
+pub fn choose_system1() -> System1Choice {
+    let value = std::env::var("SKILLVOLUTION_SYSTEM1").ok();
+    let (choice, unknown) = decide_system1(value.as_deref(), || {
+        if std::env::var_os("SKILLVOLUTION_NO_INPUT").is_some_and(|v| !v.is_empty()) {
+            return true;
+        }
+        match Tty::open() {
+            Some(mut tty) => ask(SYSTEM1_QUESTION, &mut tty.reader, &mut tty.writer),
+            None => true,
+        }
+    });
+    if unknown {
+        eprintln!(
+            "warning: SKILLVOLUTION_SYSTEM1 should be 0 or 1 (got `{}`); ignoring it.",
+            value.unwrap_or_default()
+        );
+    }
+    choice
+}
+
 struct Tty {
     reader: Box<dyn BufRead>,
     writer: Box<dyn Write>,
@@ -216,5 +270,49 @@ mod tests {
     fn a_tilde_prefixed_path_expands_against_home() {
         let path = choose_db_with("~/x.db\n", Some(Path::new("/home/user"))).0;
         assert_eq!(path, Path::new("/home/user/x.db"));
+    }
+
+    fn decide(value: Option<&str>, answers: &str) -> (System1Choice, bool, bool) {
+        let asked = std::cell::Cell::new(false);
+        let (choice, unknown) = decide_system1(value, || {
+            asked.set(true);
+            let mut out = Vec::new();
+            ask(SYSTEM1_QUESTION, &mut answers.as_bytes(), &mut out)
+        });
+        (choice, unknown, asked.get())
+    }
+
+    #[test]
+    fn system1_variable_decides_without_asking() {
+        for v in ["0", "false", "No", "FALSE"] {
+            assert_eq!(decide(Some(v), "y\n"), (System1Choice::Skip, false, false));
+        }
+        for v in ["1", "true", "YES", " yes "] {
+            assert_eq!(
+                decide(Some(v), "n\n"),
+                (System1Choice::Install, false, false)
+            );
+        }
+    }
+
+    #[test]
+    fn system1_unset_or_empty_asks_with_default_yes() {
+        for v in [None, Some("")] {
+            assert_eq!(decide(v, "\n"), (System1Choice::Install, false, true));
+            assert_eq!(decide(v, ""), (System1Choice::Install, false, true));
+            assert_eq!(decide(v, "n\n"), (System1Choice::Skip, false, true));
+        }
+    }
+
+    #[test]
+    fn system1_unknown_value_warns_and_asks() {
+        assert_eq!(
+            decide(Some("maybe"), "n\n"),
+            (System1Choice::Skip, true, true)
+        );
+        assert_eq!(
+            decide(Some("maybe"), "\n"),
+            (System1Choice::Install, true, true)
+        );
     }
 }

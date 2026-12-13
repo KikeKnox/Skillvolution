@@ -2,12 +2,15 @@
 # Installs the specified or latest Skillvolution release, then runs `skillvolution setup`,
 # which detects the installed AI clients (Claude Code, OpenCode, Devin CLI) and asks which
 # ones to configure. Skip client configuration with SKILLVOLUTION_NO_SETUP=1; skip
-# the questions (configure every detected client) with SKILLVOLUTION_NO_INPUT=1.
+# the questions (configure every detected client) with SKILLVOLUTION_NO_INPUT=1. Setup also
+# offers System 1, the local semantic search (SKILLVOLUTION_SYSTEM1=0 or 1 answers it).
 #
 # Environment variables:
 #   SKILLVOLUTION_VERSION     Version to install (e.g. 0.3.0 or v0.3.0); if unset, installs latest.
 #   SKILLVOLUTION_NO_SETUP    Set to 1 to skip the setup step after installation.
 #   SKILLVOLUTION_NO_INPUT    Set to 1 to configure every detected client without prompting.
+#   SKILLVOLUTION_SYSTEM1     0 to skip System 1 (local semantic search), 1 to install it
+#                             without asking; unset asks on a terminal, else installs it.
 #   SKILLVOLUTION_INSTALL_DIR Installation directory; defaults to $HOME/.local/bin.
 #   SKILLVOLUTION_NO_MODIFY_PATH  Set to 1 to skip PATH modifications (handled by cargo-dist installer).
 set -eu

@@ -7,7 +7,7 @@
   stable.
 - **Node.js 26+** (optional) — `node --check` on the rendered OpenCode
   plugin (`assets/opencode/skillvolution.js`).
-- **shellcheck** (optional) — for `install.sh`.
+- **shellcheck** (optional) — for `install.sh` and `scripts/release.sh`.
 
 ## Build, test, lint
 
@@ -17,9 +17,10 @@ Exactly what CI runs (`.github/workflows/ci.yml`):
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked --all-targets
-cargo test --locked
+cargo build --locked -p skillvolution-system1
+cargo test --locked --workspace --no-fail-fast
 cargo check --locked --all-targets   # also on Rust 1.88 (MSRV job)
-shellcheck install.sh
+shellcheck install.sh scripts/release.sh
 ```
 
 Plugin syntax check (mirrors the CI job):
@@ -33,10 +34,12 @@ node --check /tmp/skillvolution.mjs
 ```
 
 Tests run on Linux, macOS, and Windows in CI; fmt/clippy run on Linux only.
+A musl job also builds both binaries for `x86_64-unknown-linux-musl` and
+`aarch64-unknown-linux-musl`.
 
 ## Test layout
 
-`tests/` — each file shares helpers via `tests/support/mod.rs`:
+`tests/` — files share helpers via `tests/support/mod.rs` (the System 1 tests also via `tests/system1_common/mod.rs`):
 
 | File | Covers |
 |---|---|
@@ -56,6 +59,19 @@ Tests run on Linux, macOS, and Windows in CI; fmt/clippy run on Linux only.
 | `doctor.rs` | `doctor` checks via the built binary |
 | `location.rs` | `SKILLVOLUTION_DB` precedence and `relocate`, via the built binary |
 | `transfer.rs` | `purge`, `export`/`import`, `backup` |
+| `agents_session.rs` | What `hook session-start` does about agents: the catalog's agents block, refresh of stale managed files, the daily promotion |
+| `config.rs` | Loading `~/.skillvolution/config.toml`: missing or empty file, relative `vault` paths |
+| `events.rs` | Local usage telemetry: which events the code paths record and what they leave out (prompts, notes, credentials, absolute paths) |
+| `hook_prompt.rs` | `hook prompt`: the fixed reminder that never reads the prompt |
+| `mcp_agents.rs` | The MCP agent tools (`search_agents`, `install_agent`, `list_models`, `publish_agent`) and the server's `--client` |
+| `mcp_system1.rs` | `search_skills`/`search_agents` with System 1 enabled (fake scorer) and the lexical fallback |
+| `retrieval_eval.rs` | Retrieval benchmark on the fixed vault in `tests/fixtures/retrieval/` |
+| `system1_cli.rs` | `system1 install\|remove\|enable\|disable\|status`, each test in its own HOME |
+| `system1_client.rs` | The client against the real daemon binary (fake scorer) and against a daemon that never answers |
+| `system1_config.rs` | The `[system1]` waits in `config.toml`: defaults, valid values, what a bad value does |
+| `system1_version.rs` | The daemon and the main binary report the same version |
+| `telemetry.rs` | `telemetry summary`/`events` and the MCP `usage_report` tool |
+| `update.rs` | `skillvolution update` refusals that need no network |
 
 In-process tests use `skillvolution::setup`/`Vault` directly; tests that
 need to pin process-global state (env vars, stdin, PATH) spawn the built
@@ -70,7 +86,6 @@ binary.
   (`skillvolution-managed:evolution:vN`); bump `N` whenever the file
   changes — it's what `setup` uses to recognize and refresh its own
   installed copies.
-- Bump `BUILTIN_VERSION` (`src/agents.rs`) whenever `assets/agents/*/AGENT.md` changes.
 - `CLAUDE.md` is gitignored — don't commit it.
 - Client configs are written atomically with backup + rollback; preserve
   that property (see `setup/fs_safe.rs`, `setup/mod.rs::write_all`).
@@ -78,16 +93,16 @@ binary.
 
 ## Adding a client
 
-1. Add a `ClientKind` variant in `src/setup/client.rs` (and its
-   `token`/`display_name`/`detect`/parse arms, plus the `--client` value in
-   `SetupArgs`).
+1. Add a `ClientKind` variant in `src/clients/mod.rs` (its `token`/`display_name`
+   arms there, and its `detect` and `--client` `parse` arms in
+   `src/setup/client.rs`).
 2. Add `src/setup/<name>.rs` implementing `global_dir()`, `changes(scope,
    bin, db)`, and `removals(scope, notes)` — return `Change`/`Edit` lists;
    never write directly.
 3. Wire it into the inspect/global/remove arms (`setup/inspect.rs`,
    `setup/global.rs`, `setup/remove.rs` including `summary_line`).
 4. If the client has lifecycle hooks, add it to `HookClient` in
-   `src/hook.rs` (work tools, session-id extraction, output shape) and reuse
+   `src/cli/hook.rs` (work tools, session-id extraction, output shape) and reuse
    `setup/hooks.rs` to build entries.
 5. Add `tests/setup_<name>.rs` following the per-client pattern above.
 
@@ -99,11 +114,13 @@ binary.
    changing anything). It needs `dist` on PATH
    (`cargo install cargo-dist --locked`). It checks that you are on a clean,
    up-to-date `main`, that `X.Y.Z` is greater than the current version and
-   its tag is free, and that Unreleased has content. Then it bumps
-   `Cargo.toml` and `Cargo.lock`, turns Unreleased into `## [vX.Y.Z]` with the
-   date on its own line below (`_YYYY-MM-DD_`; `dist` uses that heading
-   verbatim as the GitHub release title, so nothing else may go on it),
-   checks the title with `dist manifest --tag vX.Y.Z --output-format=json`
+   its tag is free, that Unreleased has content, and that
+   `system1/calibration.json` is fitted (`"fitted": true`). Then it bumps
+   `Cargo.toml`, `system1/Cargo.toml` and `Cargo.lock`, turns Unreleased into
+   `## [vX.Y.Z]` with the date on its own line below (`_YYYY-MM-DD_`; `dist`
+   uses that heading verbatim as the GitHub release title, so nothing else may
+   go on it), checks the title with
+   `dist manifest --tag vX.Y.Z --output-format=json`
    (`announcement_title`), runs `cargo build --locked`, asks for
    confirmation, commits `Release vX.Y.Z`, creates the annotated tag, and
    pushes `main` and the tag. Without a terminal, set
@@ -118,8 +135,10 @@ binary.
    release with no binaries. `host` is therefore hand-edited to require
    `needs.custom-ci.result == 'success'`, and `dist-workspace.toml` sets
    `allow-dirty = ["ci"]` so `dist plan` accepts that edit. If you rerun
-   `dist init`/`dist generate`, reapply the edit before committing.
+   `dist init`/`dist generate`, reapply the edit before committing. The same
+   release ships `skillvolution-system1-<target>` archives (with `.sha256`) for
+   every target, which `skillvolution system1 install` downloads.
 5. The release publishes `install.sh` and `install.ps1`; installers support
-   `SKILLVOLUTION_VERSION`, `SKILLVOLUTION_INSTALL_DIR`,
-   `SKILLVOLUTION_NO_MODIFY_PATH`, `SKILLVOLUTION_NO_SETUP`, and
-   `SKILLVOLUTION_NO_INPUT`.
+   `SKILLVOLUTION_VERSION`, `SKILLVOLUTION_INSTALL_DIR`, `SKILLVOLUTION_NO_SETUP`,
+   `SKILLVOLUTION_NO_INPUT`, and `SKILLVOLUTION_SYSTEM1` (read by `setup`);
+   `install.sh` also reads `SKILLVOLUTION_NO_MODIFY_PATH`.

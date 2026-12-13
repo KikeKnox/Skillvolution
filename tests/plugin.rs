@@ -19,6 +19,7 @@ fn setup_in(sandbox: &Path, args: &[String]) {
     let empty_path = sandbox.join("empty-path");
     fs::create_dir_all(&empty_path).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+        .env("SKILLVOLUTION_SYSTEM1", "0")
         .arg("setup")
         .args(args)
         .env("HOME", sandbox.join("home"))
@@ -99,6 +100,7 @@ fn global_mode_plugin_leaves_project_key_null_for_runtime_detection() {
     let db = workspace.path().join("vault.sqlite3");
 
     let output: Output = Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+        .env("SKILLVOLUTION_SYSTEM1", "0")
         .arg("--db")
         .arg(&db)
         .arg("setup")

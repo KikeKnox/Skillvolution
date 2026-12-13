@@ -17,6 +17,7 @@ install command also works, and setup is idempotent.
 | `SKILLVOLUTION_VERSION=0.7.1` | Pin a release (`0.7.1` or `v0.7.1`); default is the latest |
 | `SKILLVOLUTION_NO_SETUP=1` | Install only; skip `skillvolution setup` |
 | `SKILLVOLUTION_NO_INPUT=1` | No questions: configure every detected client and keep the default database path |
+| `SKILLVOLUTION_SYSTEM1=0` or `1` | Skip [System 1](#system-1) or install it without asking; unset, setup asks |
 | `SKILLVOLUTION_INSTALL_DIR=DIR` | Install somewhere other than `~/.local/bin` |
 | `SKILLVOLUTION_NO_MODIFY_PATH=1` | Don't touch `PATH` (`install.sh` only) |
 
@@ -88,6 +89,13 @@ After the client questions, a terminal also gets `Vault database path [<default>
 unless `--db` or `SKILLVOLUTION_DB` already picked a path. A blank line accepts the
 default, and a leading `~/` expands to your home directory.
 
+At the very end, when [System 1](#system-1) is not installed, setup offers to install
+it (`Install System 1, the local semantic search for the vault? ... [Y/n]`, same answer
+rules), also when no client was detected. `SKILLVOLUTION_SYSTEM1=0` skips it and `=1`
+installs it without asking; with no terminal, or with `SKILLVOLUTION_NO_INPUT` set, it is
+installed. A failed install (offline, no release asset) only prints a warning and never
+fails setup; an installed System 1, enabled or not, is left as it is.
+
 `--client` (comma-separated) skips the questions. `both` means `claude-code` +
 `opencode`, kept for backwards compatibility. `--bin` records a binary path other than
 the running executable.
@@ -139,7 +147,7 @@ turns them into subagent files for Claude Code and OpenCode, either from the CLI
 
 - **Tiers and models.** Every vault agent has a tier (`high`, `mid` or `low`); it is only
   the field that tells Skillvolution which model to use for it. Each client and tier has a
-  ranked list of models (`agents models add|remove|enable|disable`, or `set` for a single one); the best enabled one goes in the file.
+  ranked list of models (`agents models add|remove|enable|disable`, or `set`/`unset` for a single one); the best enabled one goes in the file.
 - **From the agent, too.** `search_agents`, `install_agent`, `list_models`, and
   `publish_agent` let a session find, install, and publish agents itself (see [MCP tools](cli.md#mcp-tools)). `install_agent` can pin a model, and `agents sync` keeps that pin.
 - **Out of git.** Files written inside a project get an anchored line in
@@ -151,8 +159,8 @@ turns them into subagent files for Claude Code and OpenCode, either from the CLI
     review and which wait for `agents sync --apply`;
   - once a day, an agent used in most of your projects is promoted to a per-user install,
     and its unedited project copies are retired. `agents promotion` shows and sets the
-    thresholds (default: 30 days, 75% of active projects, more than 5 projects, 3
-    delegations each).
+    thresholds (default: 75% of active projects, more than 5 projects, 3
+    delegations each; no time window: every event the vault keeps counts).
 - **Your edits are safe.** `agents sync` is a dry run until `--apply`. Hand-edited files are
   never overwritten without `--force`, and then only after a backup.
 - **Pinned skills.** Listed skills are pinned to the version seen when the file was
@@ -173,8 +181,9 @@ body, with a threshold of 0.859, measured on 94 real skills rewritten in English
 (94 of 94 origins found on the half that did not choose the threshold; on average 1.3 of
 the 93 other skills also pass). Known limit: the rewrites were written by a model that had read
 the original, so an independent rediscovery may score lower. Without System 1 the comparison
-is lexical. `publish_skill` refuses a new id whose best match was not compared. When you publish a skill yourself, you act as the
-evaluator. Write a `SKILL.md`:
+is lexical. With System 1 answering, `publish_skill` and `publish_agent` refuse a new id whose best
+match in the vault is not listed in `compared_with`; with System 1 off or failing, nothing
+is refused for that reason. When you publish a skill yourself, you act as the evaluator. Write a `SKILL.md`:
 
 ```markdown
 ---
@@ -267,7 +276,8 @@ versions, and models.
   completeness, and row counts;
 - every detected client: whether it is configured and up to date, whether each managed
   skill is current, whether the configured binary path still exists, whether Claude
-  Code's MCP registration is in place, and whether each MCP entry passes `--client`;
+  Code's MCP registration is in place (or, with the `claude` CLI off `PATH`, that it cannot
+  be checked), and whether each MCP entry passes `--client`;
 - each client's CLI version: whether it moved to another version range since setup, is
   newer than the last tested version, or cannot be read;
 - leftover project-level installs;
@@ -297,12 +307,19 @@ One database is shared by every client and project.
 
 | Platform | Default path |
 |---|---|
-| Linux / macOS | `$XDG_DATA_HOME/skillvolution/skills.db`, else `~/.local/share/skillvolution/skills.db` (`$USERPROFILE` when `HOME` is unset) |
-| Windows | `%LOCALAPPDATA%\skillvolution\skills.db`. If `LOCALAPPDATA` is unset, the Linux/macOS logic applies. If that path doesn't exist yet but a legacy `%USERPROFILE%\.local\share\skillvolution\skills.db` vault does, the legacy vault stays in use |
+| Linux / macOS | `~/.skillvolution/skills.db` (`$USERPROFILE` when `HOME` is unset) |
+| Windows | `%USERPROFILE%\.skillvolution\skills.db` |
+
+A vault from an earlier release stays where it is: when `~/.skillvolution/skills.db` doesn't
+exist and a vault is found at the old default (`$XDG_DATA_HOME/skillvolution/skills.db`, else
+`~/.local/share/skillvolution/skills.db`; on Windows `%LOCALAPPDATA%\skillvolution\skills.db`),
+the first command records its path once as `vault` in `~/.skillvolution/config.toml` and keeps
+using it. `relocate` and global `setup` keep `vault` in step with the vault they use, so
+commands run without `--db` follow it. Precedence: [configuration.md](configuration.md#vault-database-path).
 
 - **Overrides.** `--db PATH` overrides the path for one invocation, and
-  `SKILLVOLUTION_DB` overrides it everywhere. `XDG_DATA_HOME` is honored only when set to
-  an absolute path. The path is embedded in every client config `setup` writes.
+  `SKILLVOLUTION_DB` overrides it everywhere. `XDG_DATA_HOME` (only for finding an old vault)
+  is honored only when set to an absolute path. The path is embedded in every client config `setup` writes.
 - **Keep it on a local disk.** SQLite WAL mode is unsafe on network filesystems under
   concurrent access. On Linux, `setup` and `relocate` warn when the target is on `nfs`,
   `cifs`, `sshfs`, or a similar filesystem. The check is advisory, and it doesn't run on
@@ -407,7 +424,8 @@ Details: [docs/architecture.md#search-ranking](architecture.md#search-ranking) a
 By default `search_skills` and `search_agents` rank by keywords (lexical). System 1 is an
 optional local embedding model that ranks by meaning instead, so a plain-language
 description of your work finds the right skill or agent without sharing its words. It is
-off until you install it.
+off until you install it: `skillvolution setup` offers it (see [Setup](#setup)), and the
+command below adds it later.
 
 ```bash
 skillvolution system1 install   # download the daemon and the model, and turn it on
@@ -486,9 +504,9 @@ skillvolution doctor                              # anything still stale? doctor
 ```
 
 - **Schema migration.** The schema migrates automatically on first open. The current
-  schema, v9, adds per-client versions (v7), local usage events (v8), and ranked client
-  models replacing `agent_models` (v9); v6 added agents (`skills.kind`, `revisions.meta`),
-  and v5 rebuilt the search index with the porter stemmer. Back up first: once
+  schema, v11, adds System 1's item vectors (v11) and permanent usage totals (v10); v9 ranked
+  client models replacing `agent_models`, v8 local usage events, v7 per-client versions, v6 agents (`skills.kind`, `revisions.meta`),
+  and v5 the rebuilt search index with the porter stemmer. Back up first: once
   migrated, the vault no longer opens with an older binary.
 - **Coming from v0.6.x.** After upgrading, rerun `setup` (or `doctor --fix`): the MCP entries
   gain `--client`, which the agent tools need, and the new `agent-evaluation` skill is
@@ -533,7 +551,7 @@ It deliberately keeps:
 ## Local telemetry
 
 The vault records what it is used for, on your machine only: searches (and whether they found
-anything), loads, outcomes, publishes and rejections, delegations, reminders, agent
+anything), loads, outcomes, publishes and rejections, comparisons (engine, kind, matched ids), delegations, reminders, agent
 installs and promotions, and MCP or hook errors, each with the client, its version, and the
 project key. It never stores prompt text, transcripts, file contents, or absolute paths, keeps
 each event for 180 days, leaves them out of `export`, and sends nothing anywhere. Daily totals of
@@ -593,7 +611,8 @@ skill points agents to when a question is about how the vault is used.
 
 No, that's the review reminder working. `hook stop` scans the session transcript from
 the offset recorded for that session. It looks for the last piece of work: a file-edit
-tool call (`Edit`, `Write`, `MultiEdit`, or `NotebookEdit`; `Bash` doesn't count), a
+tool call (`Edit`, `Write`, `MultiEdit`, or `NotebookEdit`), a shell call (`Bash` or
+`PowerShell`) whose command writes files (`sed -i`, a redirection, `git apply`…), a
 successful `get_skill`, or a delegation to a managed vault agent (Claude Code
 `Agent`/`Task`, OpenCode `task` (1.x) / `subagent` (2.x); not `sv-*`; the generated file must carry the
 skillvolution marker). When that work comes after the last *successful*
@@ -604,7 +623,8 @@ The hook prints `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContex
 and exits 0, and Claude Code continues the same turn with that text. The continued Stop
 arrives with `stop_hook_active: true` and is never blocked again, and each transcript
 span is judged at most once. The transcript shows it as ordinary "Stop hook feedback",
-not a "Stop hook error". This was verified live against Claude Code 2.1.283.
+not a "Stop hook error". This was verified live against Claude Code 2.1.283; the last end-to-end run from an empty
+vault (install, search, publish, improve, discard) was on 2.1.346.
 
 </details>
 
@@ -617,10 +637,12 @@ keeps per-session worked/reviewed flags in the vault. The `PostToolUse`/`AfterTo
 
 | Client | File-editing tools |
 |---|---|
-| Devin CLI | `write`, `edit`, `apply_patch`, `notebook_edit` |
-| Codex CLI | `apply_patch` |
-| Gemini CLI | `write_file`, `replace` |
-| Cursor | `Write` |
+| Devin CLI | `write`, `edit`, `apply_patch`, `notebook_edit`; shell `exec` |
+| Codex CLI | `apply_patch`; shell `Bash` |
+| Gemini CLI | `write_file`, `replace`; shell `run_shell_command` |
+| Cursor | `Write`; shell `Shell` |
+
+A shell call counts only when its command writes files.
 
 They also match the vault's own tools. `get_skill` counts as work, and `publish_skill`, `publish_agent` or
 `report_skill_outcome` counts as a review. Other tools are ignored.

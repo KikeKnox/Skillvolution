@@ -58,7 +58,7 @@ pub(crate) fn changes(scope: Scope, bin: &Path, db: &Path) -> Result<Vec<Change>
     Ok(changes)
 }
 
-/// SessionStart (catalog), UserPromptSubmit (skills matching each request, injected as
+/// SessionStart (catalog), UserPromptSubmit (a fixed search reminder, injected as
 /// `additionalContext`: https://code.claude.com/docs/en/hooks), and Stop (review). `key`
 /// scopes all three hooks to the project.
 fn merge_hooks(config: &mut Value, bin: &Path, db: &Path, key: Option<&str>) -> Result<()> {

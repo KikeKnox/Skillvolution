@@ -32,7 +32,9 @@ pub fn isolated(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_skillvolution"));
     cmd.env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_DATA_HOME", home.join(".local/share"));
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        // Global setup offers System 1, which downloads: no test may reach the network.
+        .env("SKILLVOLUTION_SYSTEM1", "0");
     if cfg!(windows) {
         cmd.env("USERPROFILE", home)
             .env("APPDATA", home.join("AppData/Roaming"))

@@ -5,8 +5,9 @@ skillvolution [--db PATH] <command>
 ```
 
 `--db PATH` is a global flag accepted by every command: it sets the vault database
-file, ahead of `SKILLVOLUTION_DB` and the default platform location (see
-[configuration.md](configuration.md)). `-h`/`--help` prints a command's help;
+file, ahead of `SKILLVOLUTION_DB`, `vault` in `~/.skillvolution/config.toml` and
+the default `~/.skillvolution/skills.db` (see [configuration.md](configuration.md)).
+`-h`/`--help` prints a command's help;
 `-V`/`--version` prints the binary's version. The database is created and migrated on
 first open — there is no init step.
 
@@ -78,9 +79,10 @@ Publishes a `SKILL.md` file (or `PATH/SKILL.md` when PATH is a directory) yourse
 are the evaluator, so no verdict is needed. A file named `SKILL.md` without a `name` takes
 its directory's name as the id.
 
-If PATH is a directory with no `SKILL.md` of its own, every `PATH/*/SKILL.md` (one level
-deep, sorted) is published independently, e.g. `skillvolution publish ~/.claude/skills`
-to import existing Claude Code skills. `--id` is an error there; `--scope`, `--project`,
+If PATH is a directory with neither `SKILL.md` nor `AGENT.md` of its own, every
+`PATH/*/SKILL.md` and `PATH/*/AGENT.md` (one level deep, sorted) is published
+independently, e.g. `skillvolution publish ~/.claude/skills` to import existing Claude
+Code skills. `--id` is an error there; `--scope`, `--project`,
 `--evidence`, and `--replace` apply to every file. It prints one line per file
 (`[published] ID vN (scope)`, `[skipped] ID: already at vN; pass --replace` for an existing
 id, or `[rejected] PATH:` with its problems), the SKILL.md template once if any were
@@ -234,8 +236,11 @@ wired by `setup`; the exact matcher and event each client uses is in
 ### hook session-start
 
 ```
-skillvolution hook session-start [--client CLIENT] [--project KEY]
+skillvolution hook session-start [--client CLIENT] [--project KEY] [--subagent]
 ```
+
+`--subagent` marks a subagent's session (the OpenCode plugin passes it for child
+sessions): the catalog only, with no agents block and no agent upkeep.
 
 Prints the session-start context. The form follows `--client`, with no configuration:
 
@@ -259,7 +264,10 @@ printing, the hook does the agent upkeep: managed agent files that are behind th
 rewritten (never hand-edited or foreign ones; one `agent_update` event each), project copies
 of agents already promoted are retired, and once a UTC day agents that pass the promotion
 thresholds are installed per user (see [agents promotion](#agents)). Nothing in the upkeep can
-fail the hook or runs a client CLI. Subagent sessions get no upkeep, and no notices.
+fail the hook or runs a client CLI. The upkeep also deletes the managed copies of the
+retired built-in agents `sv-high`, `sv-mid` and `sv-low` that older versions left in
+`.claude/agents/` and `.opencode/agents/`; a copy edited by hand is left in place.
+Subagent sessions get no upkeep, and no notices.
 
 The `session_start` event records the visible skill count and `lean: true|false`.
 
@@ -285,7 +293,7 @@ call search_agents.` (Measured on 48 tasks: this fixed reminder made agents sear
 often than the earlier prompt-matching hook, and load the right skill as often.)
 
 `--client` (default `claude-code`) picks `EVENT`: `UserPromptSubmit` for `claude-code`,
-`codex`, `devin` and `opencode`; `BeforeAgent` for `gemini`. `cursor` is rejected (`this client's
+`codex` and `devin`; `BeforeAgent` for `gemini`. `cursor` and `opencode` are rejected (`this client's
 prompt hook cannot inject context` on stderr, exit 0), since Cursor's
 `beforeSubmitPrompt` cannot add context. `--project` resolves like `serve`'s. The
 OpenCode plugin injects the same text itself, without calling the binary. Exit code is
@@ -303,7 +311,9 @@ file-editing tools — `write`, `edit`, `apply_patch`, `notebook_edit` (Devin);
 `apply_patch` (Codex); `write_file`, `replace` (Gemini CLI); `Write` (Cursor) — or as
 having done work when the tool name ends with `get_skill` (loading a skill owes an
 outcome report), or as having reviewed when it ends with
-`publish_skill`/`publish_agent`/`report_skill_outcome`. Any other tool is ignored. Work after a review re-arms the reminder. Prints nothing.
+`publish_skill`/`publish_agent`/`report_skill_outcome`. A shell call (Devin `exec`, Codex `Bash`, Gemini CLI `run_shell_command`, Cursor `Shell`)
+whose command writes files (`sed -i`, a redirection, `rm`, `git apply`…) is work too. Any
+other tool is ignored. Work after a review re-arms the reminder. Prints nothing.
 `--client` defaults to `devin`.
 
 ### hook stop
@@ -314,8 +324,9 @@ skillvolution hook stop [--client CLIENT] [--project KEY]
 
 Asks for an evolution review when the session has unreviewed work, at most once per
 span. For `--client claude-code` (the default) the payload's `transcript_path` is
-scanned from the byte offset recorded for that session: if the last `Edit`/`Write`/
-`MultiEdit`/`NotebookEdit` call or successful `get_skill` call postdates the last
+scanned from the byte offset recorded for that session: if the last work call (`Edit`/`Write`/`MultiEdit`/`NotebookEdit`, or a
+`Bash`/`PowerShell` call whose command writes files), successful `get_skill` call or
+delegation to a managed vault agent postdates the last
 *successful* review call (`publish_skill`/`publish_agent`/`report_skill_outcome`), it prints
 `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":…}}`, which makes
 Claude Code continue the turn (a `stop_hook_active` stop is never blocked; the reviewed
@@ -386,7 +397,12 @@ Configures AI clients to use the vault, or removes that configuration. See
   clients and asks which to configure when a terminal is attached; every detected client
   is configured when there's no terminal or `SKILLVOLUTION_NO_INPUT` is set. When
   neither `--db` nor `SKILLVOLUTION_DB` picks a vault path, a terminal is also asked for
-  it.
+  it. Last, when [System 1](guide.md#system-1) is not installed, it offers to install it
+  (default yes; also with no client detected): `SKILLVOLUTION_SYSTEM1=0` skips it
+  (``Skipped System 1 (local semantic search): run `skillvolution system1 install` to add
+  it.``), `=1` installs it without asking, and with no terminal or `SKILLVOLUTION_NO_INPUT`
+  it is installed. A failed install prints a warning and setup still succeeds. Not done
+  with `--project`, `--dry-run` or `--remove`.
 - `--client LIST`: comma-separated `claude-code`, `opencode`, `devin`, `codex`,
   `gemini`, `cursor`, `all`, or `both` (claude-code + opencode). Skips the prompt.
 - `--project DIR`: write one project's own files instead; `--client` defaults to `all`
@@ -654,7 +670,7 @@ command, a `skillvolution` MCP server entry, the `AGENTS.md`/`GEMINI.md` marker 
 managed skill file, or the OpenCode plugin — a file that merely mentions
 `skillvolution`, e.g. in a permission entry, doesn't count), staleness of
 the installed version of each managed skill (`evolution`, `skill-evaluation`,
-`skill-acquisition`, `agent-evaluation`), a configured binary path that no longer exists (fail), an MCP entry registered without `--client` (from before v0.7.0), Claude Code's user-scope MCP registration, and a project-level install left in
+`skill-acquisition`, `agent-evaluation`), a configured binary path that no longer exists (fail), an MCP entry registered without `--client` (from before v0.7.0), Claude Code's user-scope MCP registration (a warning that it was not checked when the `claude` CLI is not on `PATH`), and a project-level install left in
 the current repo next to the global one. For each installed client doctor also runs
 `<cli> --version` (3 second limit; this and `setup` are the only places that do) and compares it with the
 version stored at the last setup and with the last version Skillvolution was tested against: it warns
@@ -662,7 +678,7 @@ when it changed since setup into another version range (a change within the same
 the same capabilities, is shown as ok and still recorded by `--fix`) and when it is newer than the
 last tested one in the newest range (`unverified`). A CLI on `PATH` whose version it cannot read
 (it fails, times out or prints none) is a warning; the latest known version is assumed, and a
-client whose CLI is not on `PATH` is not a problem.
+client whose CLI is not on `PATH` is not a problem (except for that Claude Code registration check).
 Hooks and the server read the stored version and never run the CLI. A client whose config can't be read or parsed
 gets its own `[fail]` check and the report continues. `--json` prints
 `{"healthy": bool, "checks": [{"name", "status", "detail"}]}`.
@@ -861,7 +877,7 @@ publish agents, and an id already used by an agent is refused (use `publish_agen
 
 | Param | Type | Constraint |
 |---|---|---|
-| `query` | string | ≤ 512 bytes, no NUL; empty lists the catalog |
+| `query` | string | ≤ 512 bytes, no NUL (≤ 2,000 characters with System 1); empty lists the catalog |
 | `limit` | integer | 1–100, default 20 |
 | `offset` | integer | ≥ 0, default 0 |
 
@@ -873,6 +889,11 @@ prior counts are the immediately preceding published version's — a skill with 
 failed than helped reports is demoted, a proven one promoted, and a republished skill
 keeps half of its previous version's record. `not_applicable` does not affect ranking. Bodies are
 never returned; use `get_skill`.
+
+With System 1 on (see [guide.md](guide.md#system-1)), the query is a description of the
+work (up to 2,000 characters), only skills scoring 0.200 or more are returned, each with
+a `score`, and the result's `engine` is `system1`; when System 1 cannot answer, the
+keyword ranking below applies and `engine` is `lexical`.
 
 ### get_skill
 
@@ -927,7 +948,9 @@ Returns `agents` (`id`, `version`, `tier`, `description`, `installed`: `local`, 
 `both` or `no`, and `outdated`: an installed managed copy differs from what
 `agents sync --apply` would write (a new version, model, pinned skills or rendering), or a
 hand-edited copy carries an older version), `total`,
-`has_more`. Covers the vault agents visible from the project; an agent matches when a query word appears in its id,
+`has_more`. With System 1 on, each agent also carries a `score` and the query takes up to
+2,000 characters; `engine` says which ranking answered (`system1` or `lexical`). Covers the
+vault agents visible from the project; an agent matches when a query word appears in its id,
 description or tier, more matching words first. `installed` looks at the server
 client's directories (every agent client's without `--client`).
 

@@ -7,6 +7,14 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+### Added
+
+- Global `skillvolution setup`, and so the installers, now offers System 1 when it is not installed: a `[Y/n]` question on a terminal (default yes), or an install without a terminal or under `SKILLVOLUTION_NO_INPUT`. `SKILLVOLUTION_SYSTEM1=0` skips it and `=1` installs it without asking. A failed install only warns, and an installed System 1 (enabled or not) is left alone.
+
+### Fixed
+
+- The documentation caught up with v0.8.0. The vault now defaults to `~/.skillvolution/skills.db` and `config.toml`'s `vault` (the guide, integrations and cli docs still gave the old platform paths, and so did the `--db` help). Shell edits count as work, so the documented `tool-use` matchers now include the shell tool. Also fixed: the schema is v11 and `evolution` v21, the `compared_with` publish check, the `update` backup, the Claude Code Stop hook's `--project`, `hook session-start --subagent`, System 1's `score`/`engine` in the search tools, the removed built-in agents and `BUILTIN_VERSION` rule, and CONTRIBUTING's CI commands, release steps and test table.
+
 ## [v0.8.0]
 
 _2026-12-13_

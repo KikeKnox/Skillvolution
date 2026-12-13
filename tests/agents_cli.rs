@@ -160,6 +160,7 @@ fn agents_stay_out_of_the_search_index_and_doctor_agrees() {
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let doctor = Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+        .env("SKILLVOLUTION_SYSTEM1", "0")
         .arg("--db")
         .arg(&db)
         .arg("doctor")

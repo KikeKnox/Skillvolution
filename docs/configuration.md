@@ -13,6 +13,7 @@ Variables the `skillvolution` binary reads:
 |---|---|---|---|
 | `SKILLVOLUTION_DB` | every command | Vault database path. `--db` wins over it; a relative value resolves against the current directory. | `~/.skillvolution/skills.db` (below) |
 | `SKILLVOLUTION_NO_INPUT` | `setup` | Any non-empty value forces the non-interactive path: every detected client is configured and the default database path is kept, with no prompts. | unset (prompts on a terminal) |
+| `SKILLVOLUTION_SYSTEM1` | `setup` | Whether global setup installs System 1 when it is not installed: `0`/`false`/`no` skips it, `1`/`true`/`yes` installs it without asking. Any other value is warned about and ignored. An installed System 1 is never touched. | unset (asks on a terminal; installs without one) |
 | `SKILLVOLUTION_CLAUDE_TIMEOUT_SECS` | `setup`, `doctor` | Seconds a `claude mcp …` call may run before being killed. | `30` |
 | `CLAUDE_CONFIG_DIR` | `setup`, `doctor` | Claude Code's config directory. | `~/.claude` |
 | `CLAUDE_PROJECT_DIR` | `serve`, `hook session-start`, `hook prompt` | Fallback project root for project-key detection when the working directory isn't inside a git repo. Set by Claude Code. | unset |
@@ -35,6 +36,7 @@ Variables the installers read (they are not read by the binary itself):
 | `SKILLVOLUTION_VERSION` | `install.sh`, `install.ps1` | Release version to install (`0.3.0` or `v0.3.0`). | latest release |
 | `SKILLVOLUTION_NO_SETUP` | `install.sh`, `install.ps1` | Set to `1` to skip running `skillvolution setup` after the install. | setup runs |
 | `SKILLVOLUTION_NO_INPUT` | `install.sh`, `install.ps1` | Passed through to `setup`: configure every detected client without prompting. | prompts when a terminal exists |
+| `SKILLVOLUTION_SYSTEM1` | `install.sh`, `install.ps1` | Passed through to `setup`: `0` skips System 1, `1` installs it without asking. | asks on a terminal |
 | `SKILLVOLUTION_INSTALL_DIR` | `install.sh`, `install.ps1` | Directory the binary is expected in (passed to the release installer). | `~/.local/bin` |
 | `SKILLVOLUTION_NO_MODIFY_PATH` | `install.sh` | Set to `1` to skip adding the install dir to `PATH` (handled by the release's cargo-dist installer). | PATH is updated |
 
@@ -70,12 +72,13 @@ Notes:
   mode only — Cursor has no global rules file, so globally the skills plus the
   SessionStart catalog are the only trigger).
 - MCP server entries all run `<bin> --db <db> serve` plus `--project <key>` in project
-  mode (no global entry passes `--project`). They differ only in container:
+  mode (no global entry passes `--project`), then `--client <token>` naming the client
+  that runs it. They differ only in container:
   `.mcp.json`/Cursor `mcp.json`/Devin `mcp_config.json` use `mcpServers.skillvolution`;
   OpenCode uses `mcp.skillvolution` with `"type": "local"`; Codex uses
   `[mcp_servers.skillvolution]` in TOML. In project mode `--project <key>` is also baked
-  into the OpenCode plugin and the `SessionStart` and prompt hooks (Claude Code's `Stop`
-  hook doesn't need it — the transcript itself locates the session).
+  into the OpenCode plugin and the `SessionStart` and prompt hooks and Claude Code's
+  `Stop` hook.
 - Setup's backups sit next to each edited file as `NAME.skillvolution.bak`,
   `.bak.1`, `.bak.2` (three slots, newest first). Fully managed files get no backup.
 
@@ -83,6 +86,10 @@ Notes:
 
 `--db PATH` > `SKILLVOLUTION_DB` > `vault` in `~/.skillvolution/config.toml` >
 `~/.skillvolution/skills.db` (`USERPROFILE` standing in for `HOME` when unset).
+
+`relocate` and global `setup` also write `vault` there, as the vault they point the
+clients at, so commands run without `--db` follow it; global setup skips this when that
+vault is the default path.
 
 Earlier releases kept the vault elsewhere, and an existing vault is not moved. When
 `~/.skillvolution/skills.db` doesn't exist, no `vault` is set and a vault is found at the
@@ -131,7 +138,7 @@ key and the file.
 
 ## Project key
 
-`serve`, `hook session-start`, `hook prompt`, and `publish_skill`'s `scope: "project"` resolve the
+`serve`, `search`, `get`, `publish`, `agents`, the `hook` commands, and `publish_skill`'s `scope: "project"` resolve the
 project key as follows:
 
 1. An explicit `--project KEY` wins.

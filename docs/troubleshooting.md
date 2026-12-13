@@ -73,14 +73,17 @@ sanitized directory name differs (see
   setup for that client.
 - For Claude Code the Stop hook only blocks when the transcript contains an
   `Edit`/`Write`/`MultiEdit`/`NotebookEdit` call, a successful `get_skill`, or a delegation to a managed vault agent (Claude Code `Agent`/`Task`, OpenCode `task` (1.x) / `subagent` (2.x); not `sv-*`; the generated file must carry the skillvolution marker) after the
-  last *successful* `publish_skill`/`report_skill_outcome` — `Bash` and other tools
-  don't count as work, a `get_skill` that returned an error (unknown id) doesn't count
-  as a load, and a review call that returned an error doesn't count as a review.
+  last *successful* `publish_skill`/`report_skill_outcome` — a `Bash`/`PowerShell` call
+  counts only when its command writes files (`sed -i`, a redirection to a file,
+  `rm`/`mv`/`cp`/`tee`/`patch`, `git apply`/`commit`/`checkout`…) and other tools don't
+  count as work, a `get_skill` that returned an error (unknown id) doesn't count as a
+  load, and a review call that returned an error doesn't count as a review.
 - For the flag-tracked clients the `PostToolUse`/`AfterTool`/`postToolUse` hook must
   have matched a file-editing tool — `write`/`edit`/`apply_patch`/`notebook_edit`
   (Devin), `apply_patch` (Codex), `write_file`/`replace` (Gemini CLI), `Write` (Cursor),
-  or the vault's `get_skill`. If your client names the tool something else, no work is
-  flagged.
+  a shell tool whose command writes files (`exec` for Devin, `Bash` for Codex,
+  `run_shell_command` for Gemini CLI, `Shell` for Cursor), or the vault's `get_skill`. If
+  your client names the tool something else, no work is flagged.
 - OpenCode never blocks: the reminder is added to the *system prompt* of turns after a
   working turn goes idle, so it's invisible until the next turn.
 
@@ -216,11 +219,13 @@ claude CLI not found on PATH; register the MCP server manually: claude mcp add-j
 Run that command once `claude` is installed (or on PATH). `setup --remove` prints the
 matching `claude mcp remove --scope user skillvolution` when it can't reach the CLI.
 `doctor` also warns when the registration is missing (only for a configured Claude Code, not one you removed or never set up), and `doctor --fix` re-registers it
-once `claude` is on `PATH`.
+once `claude` is on `PATH`. When Claude Code is configured but `claude` is not on `PATH`,
+`doctor` warns `not checked: the claude CLI is not on PATH` instead of passing the
+registration.
 
 ## Where are my backups?
 
-Two kinds, both beside the file they protect:
+Three kinds, all beside the file they protect:
 
 - `NAME.skillvolution.bak`, `.bak.1`, `.bak.2` — the previous content of each file
   `setup` modified (three rotating slots, newest first). Fully managed files (the
@@ -231,6 +236,8 @@ Two kinds, both beside the file they protect:
   sidecars are renamed to `.relocated.bak-wal` and `.relocated.bak-shm` so they're found
   if the backup is opened later; `doctor` reports this with a `vault: relocated` warning
   and suggests setting `SKILLVOLUTION_DB` to point at the new vault.
+- `DB.before-vX.Y.Z.bak` (or `.bak.1`, `.bak.2`, … when that name is taken) — the copy
+  of the vault that `skillvolution update` makes before it installs release X.Y.Z.
 
 For your own snapshots use `skillvolution backup PATH` (a `VACUUM INTO` copy safe on a
 live vault) or `skillvolution export` (a portable JSON document you can `import`

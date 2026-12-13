@@ -15,7 +15,9 @@ use std::{
 };
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_skillvolution"));
+    command.env("SKILLVOLUTION_SYSTEM1", "0");
+    command
 }
 
 fn assert_success(output: &Output) {

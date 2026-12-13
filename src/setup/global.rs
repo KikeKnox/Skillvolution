@@ -33,21 +33,62 @@ pub fn run(clients: Option<Clients>, bin: &Path, db_flag: Option<PathBuf>) -> Re
         record_in_config_if_not_default(&db)?;
     }
 
-    if selected.is_empty() {
-        return Ok(());
+    if !selected.is_empty() {
+        configure(selected, bin, &db, &vault)?;
     }
+    offer_system1(&db);
+    Ok(())
+}
+
+/// Writes every selected client's files and registers Claude Code's MCP server.
+fn configure(selected: Clients, bin: &Path, db: &Path, vault: &Vault) -> Result<()> {
     if selected.contains(ClientKind::ClaudeCode) {
         claude::warn_about_project_install();
     }
-    write_clients(selected, Scope::Global, bin, &db)?;
-    record_client_versions(&vault, selected);
+    write_clients(selected, Scope::Global, bin, db)?;
+    record_client_versions(vault, selected);
     for kind in selected.iter() {
         println!("{}", summary(kind));
         if kind == ClientKind::ClaudeCode {
-            println!("{}", claude::register_mcp(bin, &db)?);
+            println!("{}", claude::register_mcp(bin, db)?);
         }
     }
     Ok(())
+}
+
+/// Offers System 1 (installs it unless declined) when it is not installed yet. An installed
+/// one, enabled or not, is left alone and nothing is printed.
+fn offer_system1(db: &Path) {
+    let installed = crate::system1::binary_path().is_ok_and(|path| path.exists());
+    offer_system1_with(installed, prompt::choose_system1, || {
+        crate::system1::install::install(None, true, db)
+    });
+}
+
+/// `offer_system1` with its choice and installer injected. A failed install only warns.
+fn offer_system1_with(
+    installed: bool,
+    choose: impl FnOnce() -> prompt::System1Choice,
+    install: impl FnOnce() -> Result<()>,
+) {
+    if installed {
+        return;
+    }
+    match choose() {
+        prompt::System1Choice::Skip => println!(
+            "Skipped System 1 (local semantic search): run `skillvolution system1 install` to add it."
+        ),
+        prompt::System1Choice::Install => {
+            println!(
+                "Installing System 1 (local semantic search); it downloads a model of a few hundred MB..."
+            );
+            if let Err(err) = install() {
+                eprintln!(
+                    "warning: System 1 was not installed: {err:#}; run `skillvolution system1 install` later."
+                );
+            }
+        }
+    }
 }
 
 /// Detects which clients are installed and, on a terminal, asks which of those to
@@ -133,5 +174,40 @@ fn summary(kind: ClientKind) -> &'static str {
         ClientKind::Gemini => {
             "Configured Gemini CLI (global): skill, settings.json hooks + MCP entry, GEMINI.md."
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prompt::System1Choice::{Install, Skip};
+    use std::cell::Cell;
+
+    #[test]
+    fn an_installed_system1_is_left_alone() {
+        offer_system1_with(
+            true,
+            || panic!("must not choose"),
+            || panic!("must not install"),
+        );
+    }
+
+    #[test]
+    fn a_failed_install_does_not_fail_setup() {
+        let ran = Cell::new(false);
+        offer_system1_with(
+            false,
+            || Install,
+            || {
+                ran.set(true);
+                anyhow::bail!("offline")
+            },
+        );
+        assert!(ran.get());
+    }
+
+    #[test]
+    fn a_skip_installs_nothing() {
+        offer_system1_with(false, || Skip, || panic!("must not install"));
     }
 }

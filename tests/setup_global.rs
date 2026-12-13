@@ -390,8 +390,12 @@ fn global_explicit_client_both_configures_both_even_when_neither_detected() {
     assert!(env.claude_dir().join("settings.json").exists());
     assert!(env.opencode_dir().join("opencode.json").exists());
 
+    // The System 1 offer prints its own skip line; no client may be skipped.
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(!stdout.contains("Skipped"), "{stdout}");
+    assert!(
+        !stdout.replace("Skipped System 1", "").contains("Skipped"),
+        "{stdout}"
+    );
 }
 
 #[cfg(unix)]
@@ -1229,4 +1233,57 @@ fn registration_check_failure_warns_and_still_registers() {
         logged.contains("mcp add-json --scope user skillvolution"),
         "{logged}"
     );
+}
+
+const SYSTEM1_SKIPPED: &str =
+    "Skipped System 1 (local semantic search): run `skillvolution system1 install` to add it.";
+
+#[test]
+fn global_setup_with_system1_disabled_prints_the_skip_line() {
+    let env = Env::new();
+    let output = env
+        .command()
+        .arg("--client")
+        .arg("opencode")
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(SYSTEM1_SKIPPED), "{stdout}");
+}
+
+#[test]
+fn global_setup_skips_the_offer_when_nothing_is_detected() {
+    let env = Env::new();
+    let output = env.command().output().unwrap();
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(SYSTEM1_SKIPPED), "{stdout}");
+}
+
+#[test]
+fn global_setup_says_nothing_when_system1_is_already_installed() {
+    let env = Env::new();
+    let binary = env.home.path().join(format!(
+        ".skillvolution/system1/bin/skillvolution-system1{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, "fake").unwrap();
+    // Even `=1` must not reinstall or re-enable it.
+    let output = env
+        .command()
+        .arg("--client")
+        .arg("opencode")
+        .env("SKILLVOLUTION_SYSTEM1", "1")
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!text.contains("System 1"), "{text}");
+    assert_eq!(fs::read_to_string(&binary).unwrap(), "fake");
 }

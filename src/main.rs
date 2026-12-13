@@ -16,7 +16,7 @@ mod cli;
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct Cli {
-    /// Vault database path; defaults to SKILLVOLUTION_DB, else the platform data directory.
+    /// Vault database path; defaults to SKILLVOLUTION_DB, else `vault` in ~/.skillvolution/config.toml, else ~/.skillvolution/skills.db.
     #[arg(long, global = true)]
     db: Option<PathBuf>,
     #[command(subcommand)]

@@ -14,16 +14,18 @@ client hooks.
 | `skill_file.rs` | SKILL.md / AGENT.md frontmatter parser and YAML scalar quoting |
 | `agents/` | Per-client agent files, split by seam: `mod.rs` (`Target`, `RETIRED_BUILTINS`), `models.rs` (tier to model mapping), `resolve.rs` (`Agent`, `resolve`), `render.rs` (rendering, hash), `marker.rs` (marker, file state), `plan.rs` (what to write, placement), `install.rs` (the shared `install` behind `agents add` and `install_agent`, `remove`), `sync.rs` (`sync`, session refresh), `import.rs` |
 | `agent_session.rs` | What session start does about agents: refresh stale managed files, retire project copies of promoted agents, promote heavily used agents once a day, and print the upkeep notices |
-| `clients/` | The client registry: one `ClientSpec` per client (`clients/<client>.rs`: detection, setup, hooks, agent generation) and `version.rs` (per-version `Caps`, `<cli> --version` detection). Code that works on every client iterates `ClientKind::ALL` and reads the spec |
+| `clients/` | The client registry: one `ClientSpec` per client (`clients/<client>.rs`: detection, setup, hooks, agent generation) and `version.rs` (per-version `Caps`, `<cli> --version` detection). Code that works on every client iterates `ClientKind::ALL` and reads the spec; `shell.rs` (which shell commands write files, for the review reminder) |
 | `main.rs` | `Cli` and `main()`: the top-level command dispatch |
 | `cli/` | Binary-private: `args.rs` (clap types), `agents.rs` (`agents` subcommands), `publish.rs` (`publish`, `get`, `list` output), `hook.rs` (`hook` subcommands), `common.rs` (db, project detection, stdin and JSON helpers) |
 | `lib.rs` | Re-exports the modules so integration tests and the binary share them |
+| `config.rs` | The global `~/.skillvolution/config.toml` (`vault`, `[system1]`) |
+| `system1/` | Client side of System 1 (the daemon is the `system1/` crate): `mod.rs` (waits, daemon paths), `install.rs` (the `system1` subcommands), `score.rs` (scoring of daemon results) |
 
 ### MCP
 
 | Module | Role |
 |---|---|
-| `mcp/` | JSON-RPC server over stdio, split by seam: `mod.rs` (`serve` loop, tool argument types, `initialize`), `tools.rs` (the ten tool schemas behind `tools/list`), `dispatch.rs` (`tools/call`: argument validation, `publish_agent`, `usage_report`) |
+| `mcp/` | JSON-RPC server over stdio, split by seam: `mod.rs` (`serve` loop, tool argument types, `initialize`), `tools.rs` (the ten tool schemas behind `tools/list`), `dispatch.rs` (`tools/call`: argument validation, `publish_agent`, `usage_report`); `compare.rs` (`compare_candidate` and the publish check), `system1_search.rs` (System 1 ranking for the search tools, falling back to lexical) |
 | `mcp_agents.rs` | The MCP agent tools behind `search_agents`, `install_agent` (the shared `agents::install`) and `list_models`; never return an agent's body |
 | `git_exclude.rs` | Keeps agent files written inside a project out of git: anchored lines in a marked block of `.git/info/exclude` (the common git dir for worktrees), removed on uninstall |
 
@@ -51,6 +53,7 @@ client hooks.
 | `vault/outcomes.rs` | Outcome recording and listing (`helped`/`failed`/`not_applicable`) |
 | `vault/transfer/` | `mod.rs` (export document types, `backup` via `VACUUM INTO`), `purge.rs` (`purge`, search index rebuild), `json.rs` (`export_json`, `import_json`) |
 | `vault/location.rs` | Default vault path; network-filesystem detection (advisory) |
+| `vault/porter.rs` | The Porter stemmer matching SQLite's `porter` FTS5 tokenizer, used to stem query terms like indexed text |
 
 ### Setup / clients
 
@@ -79,7 +82,7 @@ client hooks.
 
 | Module | Role |
 |---|---|
-| `doctor/` | Health checks, read-only unless `--fix`: `mod.rs` (`run`, report types), `database.rs` (vault and search index), `clients.rs` (client configuration, versions), `agents.rs` (agent files, promotion), `repair.rs` (`--fix`) |
+| `doctor/` | Health checks, read-only unless `--fix`: `mod.rs` (`run`, report types), `database.rs` (vault and search index), `clients.rs` (client configuration, versions), `agents.rs` (agent files, promotion), `repair.rs` (`--fix`), `system1.rs` (System 1 install and daemon) |
 | `relocate.rs` | Move the vault file and repoint client configs |
 | `update.rs` | Self-update: back up the vault, run the release installer through `axoupdater` (install receipt), then the new binary's `doctor --fix` |
 | `project.rs` | Derive the project key from the enclosing git repository |
@@ -110,7 +113,7 @@ From `src/vault/schema.sql` (current schema v11):
 
 ## Schema versioning and migrations
 
-- Current version: **v10**. Ordered `MIGRATIONS` chain in `src/vault/schema.rs`:
+- Current version: **v11**. Ordered `MIGRATIONS` chain in `src/vault/schema.rs`:
   - v1 → v2: add `devin_hook_state`.
   - v2 → v3: FTS rows addressed by `rowid`; one outcome per skill/version/project/UTC day; legacy drafts retired; hook-state timestamp columns and pruning support.
   - v3 → v4: `loads` table; `current_skills` recreated with `prior_helped`/`prior_failed`.
@@ -216,6 +219,7 @@ Enforced in `src/vault/revisions.rs` (and `mcp/dispatch.rs` for tool-level check
 - `expected_version` provides optimistic concurrency; stale versions are rejected.
 - Replacing a proven version (more `helped` than `failed`) requires `replaces_proven: true`.
 - Publication is immediate; there is no draft or approval stage.
+- `publish_skill` and `publish_agent` take `compared_with`: a new id (`expected_version` 0) is refused when its best match in the vault, as System 1 finds it, is not listed there. Never enforced when System 1 is off or fails; `skillvolution publish` only prints the resemblance to stderr.
 
 ## Outcomes
 
@@ -241,6 +245,7 @@ Two tracking designs. In both, work is a file edit, **a successful `get_skill`**
 - **Claude Code** — transcript scan. `Stop` reads the session transcript JSONL from the stored byte offset (`hook_state`). Work tools: `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, plus a `Bash`/`PowerShell` call whose command writes files (see below), plus `get_skill`, plus a successful `Agent`/`Task` delegation whose `input.subagent_type` is a vault agent visible from the current project (unknown types, including the client's own agents, do not count; the subagent's own tool calls are not in this transcript). A review or load counts only when its tool result succeeds (`is_error` results don't). The hook blocks when the latest work (edit or successful load) is newer than the latest successful `publish_skill`/`publish_agent`/`report_skill_outcome`. Each transcript span is judged once; `stop_hook_active=true` prevents repeated blocking.
 - **Flag-tracked clients** (Devin, Codex, Gemini, Cursor) — these do not count delegations to vault agents. `tool-use` sets `worked` on matching file-editing tools or `get_skill` and `reviewed` on vault review tools; `stop` emits the reminder if `worked` is set after `reviewed`. Work after a review re-arms the reminder; every judged stop consumes the span. `session-end` deletes the session state. Work tools per client: Devin `write`/`edit`/`apply_patch`/`notebook_edit`, Codex `apply_patch`, Gemini `write_file`/`replace`, Cursor `Write` (plus `get_skill` everywhere; each client's `PostToolUse` matcher includes its shell tool and its vault tools).
 - **Edits through a shell** count as work in every client: a call to the client's shell tool (Claude Code `Bash`/`PowerShell`, Codex `Bash`, Devin `exec`, Gemini `run_shell_command`, Cursor `Shell`, OpenCode `bash`) whose `command` writes files by the heuristic in `src/clients/shell.rs`: a `>`/`>>` redirection to a file outside quotes (not `/dev/*`, not `>&`), `rm`/`mv`/`cp`/`touch`/`mkdir`/`tee`/`patch` and similar, `sed -i`/`perl -i`, a `git` subcommand that changes the tree or history (`apply`, `commit`, `checkout`, `restore`, `reset`, `merge`, `rebase`, `stash`, …), `find -delete`/`-exec`, and PowerShell's writing cmdlets. A script that opens files itself (`python3 fix.py`) is not caught. The OpenCode plugin keeps a copy, tested against the same commands with `node`.
+- **Nothing owed.** When there is nothing to report or evaluate, the reminder asks for an empty reply instead of a one-line "nothing to report", which in `claude -p` would replace the answer as the final result.
 
 When the span holds successful delegations to managed vault agents after the last review, the Claude Code hook and the OpenCode plugin append a second line to the reminder, `Delegated vault agents to report: counter-agent v2, reviewer v1.` (ids deduplicated, versions from the generated file's marker), so the delegation is not mistaken for one of the client's own agents; the constant itself is unchanged. In OpenCode, tool calls of a child (subagent) session count toward the parent only when they are file edits: a child's own `get_skill` loads and `report_skill_outcome` calls are about its skills and never mark the parent reviewed. Project agent files are looked up under the plugin input's `worktree` (the repository root, where `agents add` writes), falling back to `directory`.
 
@@ -305,7 +310,7 @@ fresh subagent following `skill-evaluation` (`agent-evaluation` for `publish_age
 
 | Skill | Purpose |
 |---|---|
-| `evolution` (v16) | The vault loop: search and apply, report outcomes, reflect, dispatch the evaluator, publish |
+| `evolution` (v21) | The vault loop: search and apply, report outcomes, reflect, dispatch the evaluator, publish |
 | `skill-evaluation` | The evaluator subagent's rubric: hard gates, 16-point rubric (keep at 11+), verdict format `publish_skill` expects |
 | `skill-acquisition` | What an agent follows on noticing it lacks know-how: vault first, then local and authoritative sources, a small experiment, stop-loss, capture |
 | `agent-evaluation` | The evaluator's rubric for a vault agent: hard gates (bounded role, no delegation, verifiable output contract, listed skills exist, verified, safe), 16-point rubric (keep at 11+), verdict format `publish_agent` expects |
@@ -425,7 +430,7 @@ one, a subject (a skill or agent id) and a small JSON `data`. Never stored: prom
 transcripts, file contents or absolute paths; search events hold only the result count, the engine and the ids found, never the query. OpenCode's delegations and fired reminders come from its plugin, through
 `hook delegation` and `hook reminder`. Recording never fails the operation that triggered it. The table is never exported and
 nothing is sent anywhere. Every insert also adds to its row in `event_counts` (per day) and
-`event_totals` (all time; see [Schema](#schema)), which are never pruned: lifetime figures do not depend on the 180-day event
+`event_totals` (all time; see [Schema](#schema-versioning-and-migrations)), which are never pruned: lifetime figures do not depend on the 180-day event
 retention. Access: `skillvolution telemetry summary|events|history` and the read-only MCP
 tool `usage_report`, which the `evolution` skill tells agents to use for questions about vault use.
 
@@ -484,6 +489,7 @@ re-registration, adding `--client` to an MCP entry without it, recording a chang
 6. Best-effort WAL checkpoint.
 7. Renames the old database to `<name>.relocated.bak` and any `-wal`/`-shm` sidecars to `.relocated.bak-wal`/`.relocated.bak-shm` (nothing is deleted).
 8. Prints a `SKILLVOLUTION_DB=<new>` hint when the CLI's default vault was relocated. Path matching handles both the displayable path and escaped variants (Windows canonical paths with doubled backslashes).
+9. When the CLI's own vault was the one moved, records the new path as `vault` in `~/.skillvolution/config.toml`, so commands without `--db` follow it.
 
 ## Project key
 

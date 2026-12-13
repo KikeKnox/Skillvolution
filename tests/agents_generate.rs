@@ -45,6 +45,7 @@ impl Sandbox {
 
     fn run_in(&self, dir: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+            .env("SKILLVOLUTION_SYSTEM1", "0")
             .arg("--db")
             .arg(&self.db)
             .args(args)
@@ -945,6 +946,7 @@ fn project_scoped_agent_is_refused_when_the_project_dir_is_the_user_dir() {
     let home = sandbox.home.to_str().unwrap();
     let in_home = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+            .env("SKILLVOLUTION_SYSTEM1", "0")
             .arg("--db")
             .arg(&sandbox.db)
             .args(args)
@@ -1448,6 +1450,7 @@ fn a_symlinked_home_still_counts_as_the_user_dir() {
     std::os::unix::fs::symlink(&sandbox.home, &link).unwrap();
     let in_home = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_skillvolution"))
+            .env("SKILLVOLUTION_SYSTEM1", "0")
             .arg("--db")
             .arg(&sandbox.db)
             .args(args)

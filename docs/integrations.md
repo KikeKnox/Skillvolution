@@ -18,7 +18,8 @@ client by its executable on `PATH` or an existing config directory;
 undetected clients are skipped. Project setup defaults to all clients.
 Every hook command has the form `'BIN' --db 'DB' hook <subcommand>` with a
 10-second timeout; project setups add `--project 'KEY'` to `session-start` and
-`prompt` (the two retrieval hooks) only. A rerun recognizes its own entries by that
+`prompt` in every client, and to Claude Code's `stop` (the other clients' stop
+hooks get none). A rerun recognizes its own entries by that
 command text and rewrites them in their existing slot; a hook group that removing
 ours leaves empty is dropped, while any other group — including a foreign one that
 was already empty — is kept as is.
@@ -45,11 +46,13 @@ shortened to `BIN`/`DB`.
 
 ## Where the vault lives
 
-`--db` wins, then `SKILLVOLUTION_DB`, then:
-
-- Windows: `%LOCALAPPDATA%\skillvolution\skills.db`
-- Elsewhere: `$XDG_DATA_HOME/skillvolution/skills.db` (absolute paths only),
-  else `~/.local/share/skillvolution/skills.db`
+`--db` wins, then `SKILLVOLUTION_DB`, then `vault` in `~/.skillvolution/config.toml`, then
+`~/.skillvolution/skills.db` (on Windows under `%USERPROFILE%`). A vault from an earlier
+release (`%LOCALAPPDATA%\skillvolution\skills.db` on Windows; elsewhere
+`$XDG_DATA_HOME/skillvolution/skills.db`, absolute paths only, else
+`~/.local/share/skillvolution/skills.db`) stays in use: the first command that finds it
+records its path as `vault`. Global `setup` and `relocate` keep `vault` in step with the
+vault they use.
 
 Setup warns (but proceeds) when the database sits on a network filesystem —
 SQLite WAL needs local storage.
@@ -68,7 +71,7 @@ SQLite WAL needs local storage.
     "UserPromptSubmit": [{"hooks": [{"type": "command",
       "command": "'BIN' --db 'DB' hook prompt", "timeout": 10}]}],
     "Stop": [{"hooks": [{"type": "command",
-      "command": "'BIN' --db 'DB' hook stop --project 'KEY'", "timeout": 10}]}]
+      "command": "'BIN' --db 'DB' hook stop", "timeout": 10}]}]
   },
   "permissions": {"allow": ["Agent", "Task", "mcp__skillvolution"]}
 }
@@ -89,7 +92,9 @@ claude mcp add-json --scope user skillvolution \
   (setup prints `skillvolution is already registered with Claude Code; unchanged.`,
   and `--dry-run` shows no `add-json` line). Anything else — missing, another
   scope, command or args, or output in a shape it doesn't recognize — is
-  (re-)registered: `add-json`, and on "already exists" `remove` then `add-json`.
+  (re-)registered: `add-json`, and on "already exists" `remove` then `add-json`. When Claude
+  Code is configured but `claude` is not on `PATH`, `doctor` warns that the registration was
+  not checked.
 
 **Project** (`<dir>`): `.mcp.json` gets the same server entry (with
 `"--project", "KEY"` before `--client` in `args`), `.claude/settings.local.json` gets the
@@ -103,7 +108,8 @@ Legacy cleanup: a Skillvolution-managed block in `CLAUDE.md` is removed.
 **Reminder behavior** (verified live): `SessionStart` prints its session-start text (the
 lean form for Claude Code) as `hookSpecificOutput.additionalContext` JSON; plain stdout reaches the model only
 as a "hook success" status line. `Stop` scans the session transcript JSONL from the stored offset;
-work = `Edit`/`Write`/`MultiEdit`/`NotebookEdit`, a successful `get_skill`, or a delegation to a managed vault agent visible from the current project (Claude Code `Agent`/`Task`; not `sv-*`; the generated file must carry the skillvolution marker), a review
+work = `Edit`/`Write`/`MultiEdit`/`NotebookEdit`, a `Bash`/`PowerShell` call whose command writes
+files (`sed -i`, a redirection, `rm`, `git apply`…), a successful `get_skill`, or a delegation to a managed vault agent visible from the current project (Claude Code `Agent`/`Task`; not `sv-*`; the generated file must carry the skillvolution marker), a review
 counts only when `publish_skill`, `publish_agent` or `report_skill_outcome` succeeds. If the latest work is
 newer than the latest successful review, the hook prints
 `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":...}}`
@@ -117,7 +123,7 @@ with the same fixed reminder every time.
 
 **`setup --remove`**: deletes the four skill files (and their directories once empty;
 a file without its marker is skipped with a note), strips the three hook entries
-and the three permission grants, removes the `.mcp.json`/user-scope MCP
+and the `mcp__skillvolution` permission grant (`Agent` and `Task` stay, and setup notes them), removes the `.mcp.json`/user-scope MCP
 entry (`claude mcp remove` globally), and keeps every user-owned key.
 
 ## OpenCode
@@ -150,8 +156,7 @@ both files existing is an error):
 ```
 
 - the four skills (`skills/<name>/SKILL.md`), `AGENTS.md` marker block, and
-  `plugins/skillvolution.js` — the plugin that drives reminders (with `BIN`,
-  `DB`, and the project key baked in).
+  `plugins/skillvolution.js` — the plugin that drives reminders (with `BIN` and `DB` baked in; the project key is `null`, so the global plugin sends none).
 
 **Project** (`<dir>`): `opencode.json` at the root (`opencode.jsonc` in a
 project is refused), `AGENTS.md` marker block,
@@ -166,13 +171,12 @@ hooks (`experimental.chat.system.transform`, `chat.message`, `tool.execute.after
 
 **Reminder behavior** (plugin, not hooks): the plugin injects the session-start note
 into the system prompt, tracks work (`edit`, `write`, `multiedit`, `patch`,
-`apply_patch`, a tool ending in `get_skill`, or a `task` (1.x) / `subagent` (2.x) delegation to a managed vault agent (not `sv-*`; the generated file must carry the skillvolution marker)) and review tools (any tool containing
+`apply_patch`, a `bash` call whose command writes files, a tool ending in `get_skill`, or a `task` (1.x) / `subagent` (2.x) delegation to a managed vault agent (not `sv-*`; the generated file must carry the skillvolution marker)) and review tools (any tool containing
 `publish_skill`, `publish_agent` or `report_skill_outcome`) per top-level session — a subagent session's
 file edits count toward the parent, but its own `get_skill` loads and reports do not (it reports
 its skills itself) — and appends a reminder to the next turn after unreviewed
 work. For each new user message, the `chat.message` hook (2.x: `session.hook("prompt")`) makes the plugin append the fixed search reminder (its own copy of the text `hook prompt` prints; the message text is never read or sent anywhere) to that
-turn's system prompt; subagent sessions get none. The plugin never spawns its own prompt turn, retries session-start
-load failures, and strips an inherited `CLAUDE_PROJECT_DIR` from the child environment.
+turn's system prompt; subagent sessions get none. The plugin never spawns its own prompt turn, doesn't cache a failed session-start load (it retries on the next turn), and strips an inherited `CLAUDE_PROJECT_DIR` from the child environment.
 Every call names `--client opencode`, so the telemetry attributes it to OpenCode: each
 top-level `task`/`subagent` delegation is recorded through `hook delegation` and each
 reminder that fires through `hook reminder`, both fire and forget.
@@ -204,7 +208,7 @@ AGENTS.md block.
     "SessionStart": ["... hook session-start --client devin ..."],
     "UserPromptSubmit": ["... hook prompt --client devin ..."],
     "PostToolUse":  ["... hook tool-use ...",
-                     "matcher": "^(write|edit|apply_patch|notebook_edit|mcp__skillvolution__.*)$"],
+                     "matcher": "^(write|edit|apply_patch|notebook_edit|exec|mcp__skillvolution__.*)$"],
     "Stop":         ["... hook stop --client devin ..."],
     "SessionEnd":   ["... hook session-end ..."],
     "PermissionRequest": ["... hook approve ...",
@@ -219,9 +223,8 @@ AGENTS.md block.
 `.devin/skills/<name>/SKILL.md` (four), `AGENTS.md`.
 
 **Reminder behavior** (flag-tracked): `PostToolUse` sets `worked` on
-`write`/`edit`/`apply_patch`/`notebook_edit` and on the vault's `get_skill`, and
-`reviewed` on `publish_skill`/`publish_agent`/`report_skill_outcome`; `UserPromptSubmit` injects the
-matching skills;
+`write`/`edit`/`apply_patch`/`notebook_edit`, on `exec` when its command writes files, and on the vault's `get_skill`, and
+`reviewed` on `publish_skill`/`publish_agent`/`report_skill_outcome`; `UserPromptSubmit` injects the fixed search reminder;
 `Stop` prints `{"decision":"block","reason":"..."}` while `worked` is set
 after `reviewed`; `SessionEnd` drops the session row. `PermissionRequest`
 → `hook approve` returns
@@ -230,8 +233,7 @@ after `reviewed`; `SessionEnd` drops the session row. `PermissionRequest`
 including `publish_skill` and `publish_agent`, so the evaluator dispatch and the publish both
 run unattended.
 
-**Unverified**: the Devin hook payload shapes (including `UserPromptSubmit`'s
-`prompt` field and `additionalContext` output, taken from Devin's lifecycle-hooks
+**Unverified**: the Devin hook payload shapes (including `UserPromptSubmit`'s `additionalContext` output, taken from Devin's lifecycle-hooks
 docs) are exercised by tests but have not been verified against a live Devin session.
 
 ## Codex CLI
@@ -249,7 +251,7 @@ args = ["--db", "DB", "serve", "--client", "codex"]
 - `hooks.json` — same `{hooks: [{hooks: [...], matcher?}]}` group shape as
   Devin, with `SessionStart`, `UserPromptSubmit` (`hook prompt --client codex`),
   `PostToolUse`
-  (matcher `^(apply_patch|mcp__skillvolution__.*)$`), `Stop`, `SessionEnd`,
+  (matcher `^(apply_patch|Bash|mcp__skillvolution__.*)$`), `Stop`, `SessionEnd`,
   and `PermissionRequest` (matcher `^mcp__skillvolution__.*$` →
   `hook approve`).
 - the four skills (`skills/<name>/SKILL.md`), `AGENTS.md` marker block.
@@ -259,10 +261,10 @@ only loads project config after you accept its trust prompt),
 `.codex/hooks.json`, `.codex/skills/<name>/SKILL.md` (four), `AGENTS.md`.
 
 Codex has **no per-tool permission grant** — auto-approval runs through the
-`PermissionRequest` hook instead. Work tools: `apply_patch` and `get_skill` (the
+`PermissionRequest` hook instead. Work tools: `apply_patch`, a `Bash` call whose command writes files, and `get_skill` (the
 `PostToolUse` matcher covers every `mcp__skillvolution__*` tool). `prompt`, `tool-use`,
-and `stop` pass `--client codex`; `UserPromptSubmit` reads `prompt` and its
-`additionalContext` is added to the model's context.
+and `stop` pass `--client codex`; `UserPromptSubmit` ignores the prompt; its fixed reminder, as `additionalContext`, is added
+to the model's context.
 
 **Unverified**: hook events and payload shapes not verified against a live
 Codex session; MCP tool naming inside Codex (`mcp__skillvolution__*`) is
@@ -284,7 +286,7 @@ itself):
     "SessionStart": ["... hook session-start --client gemini ..."],
     "BeforeAgent":  ["... hook prompt --client gemini ..."],
     "AfterTool":    ["... hook tool-use --client gemini ...",
-                     "matcher": "^(write_file|replace|mcp_skillvolution_.*)$"],
+                     "matcher": "^(write_file|replace|run_shell_command|mcp_skillvolution_.*)$"],
     "AfterAgent":   ["... hook stop --client gemini ..."],
     "SessionEnd":   ["... hook session-end ..."]
   }
@@ -301,7 +303,7 @@ entry has no `trust` key — a `trust: false` you set survives reruns.
 (four), `GEMINI.md` at the root.
 
 **Reminder behavior**: flag-tracked like Devin. Work tools:
-`write_file`, `replace`, and `get_skill` (the `AfterTool` matcher covers
+`write_file`, `replace`, a `run_shell_command` call whose command writes files, and `get_skill` (the `AfterTool` matcher covers
 `mcp_skillvolution_.*`); `AfterAgent` is the stop event. `BeforeAgent` runs `hook prompt`
 (the payload is ignored); its `additionalContext` is appended to the prompt for that turn only.
 
@@ -335,12 +337,12 @@ added only when the file doesn't already carry it:
   "sessionStart": [{"command": "'BIN' --db 'DB' hook session-start --client cursor",
                     "timeout": 10}],
   "postToolUse":  [{"command": "... hook tool-use --client cursor", "timeout": 10,
-                    "matcher": "^(Write|MCP:skillvolution_.*)$"}],
+                    "matcher": "^(Write|Shell|MCP:skillvolution_.*)$"}],
   "stop":         [{"command": "... hook stop --client cursor", "timeout": 10}],
   "sessionEnd":   [{"command": "... hook session-end", "timeout": 10}]}}
 ```
 
-**Reminder behavior**: flag-tracked like Devin. Work tools: `Write` and `get_skill`
+**Reminder behavior**: flag-tracked like Devin. Work tools: `Write`, a `Shell` call whose command writes files, and `get_skill`
 (the `postToolUse` matcher covers `MCP:skillvolution_.*`).
 
 **No prompt hook**: unlike the other clients, Cursor gets no per-prompt reminder.
@@ -369,6 +371,12 @@ the vault are refreshed (an update that changes the tier, adds skills or widens 
 for `agents sync`) and heavily used agents are promoted to a per-user install (see
 [architecture.md](architecture.md#agents)). OpenCode 1.x does not hot-reload agent files, so the
 session-start note asks for a restart after a refresh.
+
+v0.8.0 removed the built-in `sv-high`, `sv-mid` and `sv-low` agents: a tier is only the
+field of a vault agent that picks its model. `agents sync` (the dry run reports them,
+`--apply` removes them) and the session start delete the managed copies older versions
+left in `.claude/agents/` and `.opencode/agents/`; a copy edited by hand is left in place,
+and `doctor` warns about it.
 
 - **Claude Code**: `.claude/agents/<id>.md` (global `$CLAUDE_CONFIG_DIR/agents`). Frontmatter `name`,
   `description`, `model` (`opus|sonnet|haiku` by tier), `effort`, and `disallowedTools` derived
@@ -438,7 +446,8 @@ empty is removed; one that still holds your files stays. Empty marker blocks (`s
 
 - Devin, Codex, Gemini and Cursor hook wiring is generated and
   unit-tested but has not been verified against live sessions of those
-  clients. Claude Code's hook flow is verified live.
+  clients. Claude Code's hook flow is verified live (last tested: 2.1.346, end to end from an empty
+  vault).
 - Cursor: the `postToolUse` event name, its `matcher` support, and the
   `MCP:` tool-name prefix follow Cursor docs but are unverified live.
 - Codex/Gemini/Cursor MCP tool naming (`mcp__skillvolution__*`,

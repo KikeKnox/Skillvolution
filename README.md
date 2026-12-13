@@ -13,7 +13,7 @@ and Cursor.
 
 - **Agents reuse what worked.** Skills reach the agent two ways: a short note at session
   start (a full catalog for Cursor), and its own `search_skills` calls, which a fixed
-  reminder printed with each prompt asks for (it never reads the prompt).
+  reminder printed with each prompt asks for (it never reads the prompt; Cursor has none).
 - **Every applied skill gets a verdict.** Agents report `helped`, `failed`, or
   `not_applicable`, and ranking follows that track record.
 - **New lessons are reviewed before they go in.** A fresh-context subagent judges each
@@ -89,7 +89,8 @@ listed in [docs/cli.md#mcp-tools](docs/cli.md#mcp-tools).
 ## Quick start
 
 **1. Install.** The installer also runs `skillvolution setup`, which detects your AI
-clients and asks which to configure.
+clients and asks which to configure, then offers System 1, the optional local semantic
+search (`SKILLVOLUTION_SYSTEM1=0` skips it).
 
 Linux / macOS:
 
@@ -162,6 +163,7 @@ Every command accepts `--db PATH`. `-h` prints the full flags for any command, a
 | | `backup PATH` | Consistent copy of the live database (`VACUUM INTO`; PATH must not exist) |
 | | `export [-o FILE]` / `import FILE` | Whole vault as JSON / merge an export back (atomic; a conflict aborts) |
 | | `relocate PATH` | Move the vault and repoint every global client config |
+| | `system1 install\|remove\|enable\|disable\|status` | Optional local semantic ranking for `search_skills` and `search_agents` (a model download of a few hundred MB) ([System 1](docs/guide.md#system-1)) |
 | | `setup --remove [--client …]` | Uninstall ([Uninstall](docs/guide.md#uninstall)) |
 | *Internal* | `serve`, `hook …` | Started by the clients: the MCP server and the hook entry points |
 
