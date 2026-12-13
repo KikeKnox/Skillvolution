@@ -7,6 +7,10 @@ release tooling uses the heading as the GitHub release title.
 
 ## [Unreleased]
 
+## [v0.8.1]
+
+_2026-12-13_
+
 ### Added
 
 - Global `skillvolution setup`, and so the installers, now offers System 1 when it is not installed: a `[Y/n]` question on a terminal (default yes), or an install without a terminal or under `SKILLVOLUTION_NO_INPUT`. `SKILLVOLUTION_SYSTEM1=0` skips it and `=1` installs it without asking. A failed install only warns, and an installed System 1 (enabled or not) is left alone.
